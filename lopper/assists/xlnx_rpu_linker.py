@@ -403,6 +403,23 @@ def _layout_targets(domain, cpu_type):
             for name, target in _LAYOUT_PRESETS[layout].items()}
 
 
+def _matches_ddr_region(node, ddr_region):
+    """Return True when ``node`` spans the active DDR linker region.
+
+    Description:
+        In OpenAMP mode the effective DDR linker region is the selected
+        ELF-load carveout, not the platform's lowest DDR bank. Allow a
+        linker block to name that carveout node directly, such as
+        ``region: rproc0``, by treating a non-TCM node whose range equals
+        ``ddr_region`` as the DDR selector.
+    """
+    try:
+        start, size = _memory_range(node)
+    except LayoutError:
+        return False
+    return (start, size) == tuple(ddr_region[1:])
+
+
 def resolve_placement(tree, domain, cpu_node, machine, ddr_region,
                       region_for_node=None, sections=None):
     """Resolve and check a domain's section placement.
@@ -515,6 +532,10 @@ def resolve_placement(tree, domain, cpu_node, machine, ddr_region,
         if bank is not None:
             _check_bank(owners, node, core)
             targets[name] = (bank, node)
+        elif _matches_ddr_region(node, ddr_region):
+            # Preserve an explicit node-backed placement such as rsctbl or
+            # rproc0 instead of collapsing it to the anonymous DDR alias.
+            targets[name] = ("node", node)
         else:
             targets[name] = ("node", node)
 
@@ -529,6 +550,7 @@ def resolve_placement(tree, domain, cpu_node, machine, ddr_region,
             f"{domain.abs_path}: vector_table offset must be 0")
 
     sections = {}
+    extra_memory = {}
     used = {}
     for name, (target, node) in targets.items():
         if target == DDR_REGION:
@@ -544,6 +566,7 @@ def resolve_placement(tree, domain, cpu_node, machine, ddr_region,
                     f"'{DDR_REGION}'")
             region, start, size = resolved
             ranges = [(start, size)]
+            extra_memory.setdefault(region, (start, size))
         else:
             if listed is not None and target not in listed_banks:
                 raise LayoutError(
@@ -560,6 +583,7 @@ def resolve_placement(tree, domain, cpu_node, machine, ddr_region,
 
     memory = {regions.banks[bank]: origin_length
               for bank, origin_length in local_banks.items()}
+    memory.update(extra_memory)
     tcm_regions = {}
     if cpu_type == "cortexr52":
         used_banks = {target for target, _ in targets.values()}
@@ -613,6 +637,8 @@ def _check_carveouts(tree, domain, used, ddr_region):
                            carveout.abs_path)
         for region, ranges in used.items():
             for start, size in ranges:
+                if (start, size) == (c_start, c_size):
+                    continue
                 if ipc.overlaps(MemoryRegion(
                         start, size, MemoryRegionType.PHYSICAL_MEMORY,
                         region)):
