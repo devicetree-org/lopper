@@ -529,6 +529,7 @@ def resolve_placement(tree, domain, cpu_node, machine, ddr_region,
             f"{domain.abs_path}: vector_table offset must be 0")
 
     sections = {}
+    extra_memory = {}
     used = {}
     for name, (target, node) in targets.items():
         if target == DDR_REGION:
@@ -544,6 +545,7 @@ def resolve_placement(tree, domain, cpu_node, machine, ddr_region,
                     f"'{DDR_REGION}'")
             region, start, size = resolved
             ranges = [(start, size)]
+            extra_memory.setdefault(region, (start, size))
         else:
             if listed is not None and target not in listed_banks:
                 raise LayoutError(
@@ -560,6 +562,7 @@ def resolve_placement(tree, domain, cpu_node, machine, ddr_region,
 
     memory = {regions.banks[bank]: origin_length
               for bank, origin_length in local_banks.items()}
+    memory.update(extra_memory)
     tcm_regions = {}
     if cpu_type == "cortexr52":
         used_banks = {target for target, _ in targets.values()}
@@ -613,6 +616,8 @@ def _check_carveouts(tree, domain, used, ddr_region):
                            carveout.abs_path)
         for region, ranges in used.items():
             for start, size in ranges:
+                if (start, size) == (c_start, c_size):
+                    continue
                 if ipc.overlaps(MemoryRegion(
                         start, size, MemoryRegionType.PHYSICAL_MEMORY,
                         region)):
