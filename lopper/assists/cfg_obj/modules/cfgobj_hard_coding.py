@@ -17,6 +17,7 @@ rpu0_as_overlay_config_master = False
 rpu1_as_overlay_config_master = False
 apu_as_overlay_config_master = False
 
+# Default isolation subsystems
 subsys_str = "PMU Firmware:PMU|Secure Subsystem:"
 
 node_map = {

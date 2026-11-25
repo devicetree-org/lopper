@@ -8,6 +8,10 @@
 # */
 
 import cfgobj_hard_coding as chc
+from lopper.log import _warning
+
+# Root node property with the isolation subsystems
+SUBSYS_PROP = "xlnx,psu-protection-subsystems"
 
 class SdtInfo:
     __sdt__ = None
@@ -25,6 +29,8 @@ class SdtInfo:
     rpu1_as_overlay_config_master = False
     apu_as_overlay_config_master = False
     subsys_str = None
+    subsys_masters = None
+    rpu_lockstep = False
     existing_proc_type = None
     proc_type = None
 
@@ -35,14 +41,30 @@ class SdtInfo:
             cpu_name = ""
         return cpu_name
 
+    def __get_subsys_str(self):
+        # Use the default when the SDT has no valid property
+        subsys_str = self.__sdt__.tree["/"].propval(SUBSYS_PROP, list)[0]
+        if not isinstance(subsys_str, str):
+            _warning(f"generate_config_object: {SUBSYS_PROP} is not a string, "
+                     f"using the default \"{chc.subsys_str}\"")
+            subsys_str = ""
+        if subsys_str == "":
+            subsys_str = chc.subsys_str
+        return subsys_str
+
+    def __parse_subsys_str(self):
+        # Format: "<subsystem>:<master>;<master>|<subsystem>:<master>"
+        self.subsys_masters = set()
+        for subsys in self.subsys_str.split("|"):
+            for name in subsys.partition(":")[2].split(";"):
+                if name.strip() != "":
+                    self.subsys_masters.add(name.strip())
+        # Lockstep when only RPU0 is in a subsystem
+        self.rpu_lockstep = "RPU0" in self.subsys_masters and \
+                            "RPU1" not in self.subsys_masters
+
     def __is_master_defined(self, master):
-        found_master = False
-        subsys_str = self.subsys_str
-        subsys_list = subsys_str.split("|")
-        for subsys in subsys_list:
-            if master in subsys.split(":")[1].split(";"):
-                found_master = True
-        return found_master
+        return chc.masters[master]["name"] in self.subsys_masters
 
     def __get_masters(self):
         masters_tmp = {}
@@ -220,9 +242,10 @@ class SdtInfo:
         # Hard coded values
         self.__set_default_properties()
         self.__set_properties(options['args'][2:])
-        self.subsys_str = chc.subsys_str
 
         # Parsing values from SDT
+        self.subsys_str = self.__get_subsys_str()
+        self.__parse_subsys_str()
         self.__get_masters()
         self.__parse_slaves_for_master()
         self.__parse_ipi_bit_pos()
