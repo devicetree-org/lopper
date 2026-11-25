@@ -41,20 +41,7 @@ def get_slaves_for_master(sdtinfo_obj, master):
     return slave_list
 
 def is_rpu_lockstep(sdtinfo_obj):
-    subsys_str = sdtinfo_obj.subsys_str
-    found_rpu0 = False
-    found_rpu1 = False
-
-    subsys_list  = subsys_str.split("|")
-    for subsys in subsys_list:
-        if "RPU0" in subsys.split(":")[1].split(";"):
-            found_rpu0 = True
-        if "RPU1" in subsys.split(":")[1].split(";"):
-            found_rpu1 = True
-    if found_rpu0 == True and found_rpu1 == False:
-        return True
-    else:
-        return False
+    return sdtinfo_obj.rpu_lockstep
 
 def mask_to_str(mask):
     return "0x%08X"%mask
