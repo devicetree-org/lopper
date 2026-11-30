@@ -74,6 +74,15 @@ properties:
     description: This denotes the bit depth as 10 or 12 based on IP configuration.
                  The default value is 10 for backward compatibility.
 
+  xlnx,dyn-bpc:
+    description:
+      Present when the IP supports switching the bit depth at runtime.
+    type: boolean
+
+  xlnx,xilinx-vfmc:
+    description: phandle of xilinx video FMC node
+    $ref: /schemas/types.yaml#/definitions/phandle
+
 required:
   - compatible
   - reg
@@ -93,6 +102,8 @@ required:
   - reset-gt-gpios
   - picxo-reset-gpios
   - xlnx,bpp
+  - xlnx,dyn-bpc
+  - xlnx,xilinx-vfmc
   - ports
 
 additionalProperties: false
