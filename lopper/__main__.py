@@ -187,6 +187,9 @@ def usage():
     print('                          --schema type:\'xlnx,ddr-freq=uint32\'')
     print('                          a supplied schema does not turn inference off: what is')
     print('                          learned from the tree is merged in underneath it')
+    print('                          can also be set by environment variable LOPPER_SCHEMA')
+    print('                          (whitespace separated); --schema on the command line is')
+    print('                          applied after it, and "none"/"learn" there ignore it')
     print('  -h, --help          display this help and exit')
     print('  -O, --outdir        directory to use for output files')
     print('    , --server        after processing, start a server for ReST API calls')
@@ -513,6 +516,28 @@ def main():
             else:
                 # global section, not currently implemented
                 pass
+
+    # LOPPER_SCHEMA supplies the same values --schema takes, for flows where
+    # several tools invoke lopper and editing every command line is not
+    # practical. Whitespace separated, as LOPPER_DTC_FLAGS is -- ':' cannot be
+    # the separator here the way it is for LOPPER_INPUT_DIRS, since a type
+    # statement contains one ("type:reg-names=string").
+    #
+    # The environment goes first so anything on the command line is applied
+    # after it and wins, which is the existing last-one-wins rule for schema
+    # sources. A mode named on the command line -- none, learn, learn:<file>
+    # -- is a statement about this invocation specifically, so it turns the
+    # environment off rather than colliding with it: otherwise "--schema none"
+    # could not switch off a schema the environment had set.
+    env_schema = (os.environ.get('LOPPER_SCHEMA') or "").split()
+    if env_schema:
+        cmdline_mode = any( s == "none" or s == "learn" or s.startswith("learn:")
+                            for s in schema )
+        if cmdline_mode:
+            lopper.log._debug( f"LOPPER_SCHEMA ignored: --schema {schema[0]} was given "
+                               f"on the command line" )
+        else:
+            schema = env_schema + schema
 
     schema = resolve_schema_arguments( schema )
 

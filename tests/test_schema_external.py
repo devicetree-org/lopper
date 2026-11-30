@@ -25,6 +25,11 @@ Author:
     Bruce Ashfield <bruce.ashfield@amd.com>
 """
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 import lopper
@@ -563,3 +568,118 @@ def test_learn_request_on_dtb_does_not_write_a_schema(ambiguous_dtb, tmp_path, c
     assert not out.exists()
     assert sdt.schema is None
     assert "no source to learn from" in caplog.text
+
+
+class TestSchemaEnvironmentVariable:
+    """LOPPER_SCHEMA, for flows where editing every caller is not practical.
+
+    Several tools invoke the same lopper flow, so a type that has to be stated
+    once cannot be stated on each command line. The environment carries the
+    same values --schema takes.
+    """
+
+    # 8 bytes: the length at which the byte-level guess reads a string list as
+    # integers, so it shows plainly whether a type was applied.
+    DTS = """\
+/dts-v1/;
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    compatible = "test,sdt";
+
+    display@edd00000 {
+        compatible = "test,dp";
+        reg-names = "dp", "hdcp";
+    };
+};
+"""
+
+    def _dtb(self, tmp_path):
+        src = tmp_path / "e.dts"
+        src.write_text(self.DTS)
+        dtb = tmp_path / "e.dtb"
+        r = subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", str(dtb), str(src)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            pytest.skip("dtc not available")
+        return dtb
+
+    def _run(self, tmp_path, env_val=None, *args):
+        repo = Path(__file__).resolve().parent.parent
+        dtb = self._dtb(tmp_path)
+        out = tmp_path / "out.dts"
+        env = dict(os.environ)
+        env.pop("LOPPER_SCHEMA", None)
+        if env_val is not None:
+            env["LOPPER_SCHEMA"] = env_val
+        r = subprocess.run(
+            [sys.executable, str(repo / "lopper.py"), "-f", "--permissive",
+             *args, "-O", str(tmp_path), str(dtb), str(out)],
+            cwd=str(repo), capture_output=True, text=True, env=env)
+        assert r.returncode == 0, f"lopper failed:\n{r.stdout}\n{r.stderr}"
+        return out.read_text()
+
+    def test_a_type_can_be_stated_in_the_environment(self, tmp_path):
+        content = self._run(tmp_path, "type:reg-names=uint32")
+
+        assert "0x64700068" in content, "LOPPER_SCHEMA was not applied"
+
+    def test_several_statements_are_whitespace_separated(self, tmp_path):
+        """Not ':' separated as LOPPER_INPUT_DIRS is -- a type statement
+        contains a colon, so splitting on one would cut it in half.
+        """
+        content = self._run(tmp_path,
+                            "type:reg-names=uint32 type:some-absent-prop=string")
+
+        assert "0x64700068" in content, "first statement lost"
+
+    def test_the_command_line_is_applied_after_the_environment(self, tmp_path):
+        """Sources are applied in order and a later one wins, so a --schema on
+        the command line overrides what the environment set.
+        """
+        content = self._run(tmp_path, "type:reg-names=uint32",
+                            "--schema", "type:reg-names=string")
+
+        assert 'reg-names = "dp", "hdcp"' in content, \
+            "command line did not override the environment"
+
+    def test_a_mode_on_the_command_line_ignores_the_environment(self, tmp_path):
+        """'--schema none' has to be able to switch off a schema the
+        environment set. Combining them would otherwise be refused outright,
+        leaving no way to opt out for a single invocation.
+        """
+        content = self._run(tmp_path, "type:reg-names=uint32", "--schema", "none")
+
+        # 'none' disables typing altogether, so the byte guess returns and
+        # reads the 8 bytes as integers. The point is that it ran at all.
+        assert "0x64700068" in content
+
+    def test_no_environment_leaves_the_builtin_floor_in_place(self, tmp_path):
+        content = self._run(tmp_path, None)
+
+        assert 'reg-names = "dp", "hdcp"' in content
+
+    def test_a_schema_file_can_be_given_in_the_environment(self, tmp_path):
+        """Not just inline type statements.
+
+        The variable takes everything --schema takes, so a flow with more than
+        a couple of types to state keeps them in a file and points at it once,
+        rather than growing a line of statements.
+        """
+        sf = tmp_path / "types.yaml"
+        sf.write_text("overrides:\n  properties:\n    reg-names: uint32\n")
+
+        content = self._run(tmp_path, str(sf))
+
+        assert "0x64700068" in content, "schema file was not loaded from the environment"
+
+    def test_a_file_and_a_statement_can_be_combined(self, tmp_path):
+        """And the last one still wins, inside the variable as well as across it."""
+        sf = tmp_path / "types.yaml"
+        sf.write_text("overrides:\n  properties:\n    reg-names: uint32\n")
+
+        # file first, statement after: the statement overrides it
+        content = self._run(tmp_path, f"{sf} type:reg-names=string")
+
+        assert 'reg-names = "dp", "hdcp"' in content, \
+            "a statement after a file did not override it"
