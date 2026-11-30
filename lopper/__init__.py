@@ -1555,9 +1555,26 @@ class LopperSDT:
                                          f"will be written." )
                     self.schema = None
                 elif self.schema == "learn":
-                    lopper.log._debug( f"dtb input ({self.dts}): nothing to learn a schema from, property "
-                                       f"types will be guessed" )
-                    self.schema = None
+                    # Nothing to learn from, but lopper's own minimal types are
+                    # not learned -- they are the handful of shapes lopper has
+                    # always known: a *-names is a string list, a *-cells is a
+                    # u32, its own lopper-* properties. Discarding them here
+                    # left a dtb with nothing but byte level guessing, so an
+                    # eight byte "dp\0hdcp\0" came back as two integers while a
+                    # longer one came back as strings -- the same property
+                    # typed differently depending on its length.
+                    #
+                    # This is a floor, not a schema. It stays small, it is not
+                    # grown to chase whatever a dtb may carry, and it is never
+                    # required: --schema states what lopper cannot know, and
+                    # anything stated there wins over this.
+                    builtin = {}
+                    lopper.schema.initialize_lopper_properties( builtin )
+                    lopper.schema._schema_manager.update_schema( builtin )
+                    self.schema = builtin
+                    lopper.log._debug( f"dtb input ({self.dts}): no source to learn from, using lopper's "
+                                       f"builtin property types. Anything outside them is guessed from "
+                                       f"the bytes; state it with --schema." )
 
                 self.FDT = Lopper.dt_to_fdt(self.dtb, 'rb')
                 self.tree = LopperTree()

@@ -149,3 +149,83 @@ class TestDtbInputKeepsItsSymbols:
         combined = r.stdout + r.stderr
         assert 'valid Processors for a given SDT are []' not in combined, \
             "the processor list came back empty; the symbol lookup failed"
+
+
+# A dtb carries bytes, not types, so lopper falls back to guessing from the
+# value. That guess keys off length, and at exactly 4 or 8 bytes it reads a
+# string list as integers: "dp\0hdcp\0" is 8 bytes and came back as
+# <0x64700068 0x64637000>, which a driver's char * then refused to compile.
+#
+# Lopper has always known that a *-names is a string list. The knowledge was
+# simply not installed on this path -- a dtb with no --schema had the whole
+# schema set to None, discarding lopper's own minimal types along with the
+# learning it genuinely could not do.
+TYPED = """\
+/dts-v1/;
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    compatible = "test,sdt";
+
+    display@edd00000 {
+        compatible = "test,dp";
+        reg = <0x0 0xedd00000 0x0 0x1000>, <0x0 0xedd10000 0x0 0x1000>;
+        reg-names = "dp", "hdcp";
+        interrupt-names = "dpintr", "hdcpintr";
+    };
+};
+"""
+
+
+@pytest.fixture
+def typed_dtb(tmp_path):
+    src = tmp_path / 'typed.dts'
+    src.write_text(TYPED)
+    dtb = tmp_path / 'typed.dtb'
+    r = subprocess.run(['dtc', '-I', 'dts', '-O', 'dtb', '-o', str(dtb), str(src)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, f"dtc failed:\n{r.stderr}"
+    return dtb
+
+
+class TestBuiltinTypesOnDtbInput:
+    """lopper's own minimal types apply to a dtb, with no --schema given."""
+
+    def test_an_eight_byte_name_list_is_not_read_as_integers(self, typed_dtb, tmp_path):
+        """The reported failure. 8 bytes is where the byte guess misfires."""
+        out = _run_lopper(typed_dtb, tmp_path / 'out.dts', tmp_path)
+        content = out.read_text()
+
+        assert 'reg-names = "dp", "hdcp"' in content, \
+            f"reg-names was not typed as a string list:\n{content}"
+        assert '0x64700068' not in content, "still decoded as integers"
+
+    def test_a_longer_name_list_is_unaffected(self, typed_dtb, tmp_path):
+        """Length is what the old guess keyed off, so check both sides of it.
+
+        interrupt-names is 17 bytes and was already correct before the builtin
+        types were installed -- this guards against a change that fixes the
+        short case by breaking the long one.
+        """
+        out = _run_lopper(typed_dtb, tmp_path / 'out.dts', tmp_path)
+
+        assert 'interrupt-names = "dpintr", "hdcpintr"' in out.read_text()
+
+    def test_an_explicit_schema_still_overrides_the_builtin(self, typed_dtb, tmp_path):
+        """The floor is a default, not a policy.
+
+        Anything lopper supplies for itself has to lose to a type the caller
+        states, or --schema stops being the way to say what lopper cannot know.
+        """
+        # _run_lopper appends extras after the positionals, which is right for
+        # "-- <assist> <args>" but not for an option, so build this one here.
+        out = tmp_path / 'out.dts'
+        r = subprocess.run(
+            [sys.executable, str(LOPPER_PY), '-f', '--permissive',
+             '--schema', 'type:reg-names=uint32',
+             '-O', str(tmp_path), str(typed_dtb), str(out)],
+            cwd=str(REPO_ROOT), capture_output=True, text=True)
+        assert r.returncode == 0, f"lopper failed:\n{r.stdout}\n{r.stderr}"
+
+        assert '0x64700068' in out.read_text(), \
+            "--schema did not override the builtin type"
