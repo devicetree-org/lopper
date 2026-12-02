@@ -241,7 +241,7 @@ def main():
 
     try:
         opts, args = getopt.getopt(sys.argv[1:], "I:W:A:t:dfvdhi:o:a:SO:D:x:",
-                                   [ "debug=", "assist-paths=", "outdir", "enhanced",
+                                   [ "debug=", "assist-paths=", "outdir=", "enhanced",
                                      "schema=", "save-temps", "version", "werror","target=", "dump",
                                      "force","verbose","help","input=","output=","dryrun",
                                      "assist=","server", "auto", "permissive", 'symbols', "collect-aliases", "xlate=",
