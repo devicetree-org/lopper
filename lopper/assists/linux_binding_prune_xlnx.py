@@ -27,9 +27,13 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import unquote, urlparse
 
 import lopper
+import lopper.datapath
 
 sys.path.append(os.path.dirname(__file__))
 import common_utils as utils
+
+# The directory, inside a lopper data root, that holds bindings.
+BINDINGS_SUBDIR = "bindings"
 
 
 # Generic properties supplied by common Linux schemas.  Keep these when the
@@ -224,44 +228,87 @@ def _matches_instance(instance: Dict[str, object], schema) -> bool:
 class BindingIndex:
     """Index every YAML binding by path, $id, and compatible.
 
+    Bindings may be spread over several directories. They are given
+    lowest priority first, and a binding in a later directory replaces one
+    in an earlier directory that declares the same compatible or ``$id``.
+    That is how a binding kept outside lopper overrides a bundled one.
+
     The last file to declare a compatible replaces any earlier one.
     schema_for returns the schema for the first compatible on the node
     that is present in this index.
     """
 
-    def __init__(self, binding_dir: str) -> None:
-        """Load every YAML binding under ``binding_dir``."""
-        self.binding_dir = os.path.realpath(binding_dir)
+    def __init__(self, binding_dirs) -> None:
+        """Load every YAML binding under ``binding_dirs``.
+
+        ``binding_dirs`` is one directory or a list of them, lowest
+        priority first.
+        """
+        if isinstance(binding_dirs, (str, os.PathLike)):
+            binding_dirs = [binding_dirs]
+        self.binding_dirs: List[str] = []
+        for binding_dir in binding_dirs:
+            real = os.path.realpath(binding_dir)
+            if real not in self.binding_dirs:
+                self.binding_dirs.append(real)
         self.by_compat: Dict[str, dict] = {}
         self.by_path: Dict[str, dict] = {}
         self.by_id: Dict[str, dict] = {}
         self.schema_paths: Dict[int, str] = {}
+        self.schema_dirs: Dict[int, int] = {}
         self.unresolved_refs: Set[str] = set()
+        # (what was replaced, the file that lost, the file that won), for
+        # each binding a later directory took over from an earlier one.
+        self.overrides: List[Tuple[str, str, str]] = []
         self._load()
+
+    def _replace(self, table: Dict[str, dict], key: str, schema: dict) -> None:
+        """Store ``schema`` under ``key``, recording a cross-directory override."""
+        previous = table.get(key)
+        if previous is not None and previous is not schema:
+            if self.schema_dirs[id(previous)] != self.schema_dirs[id(schema)]:
+                self.overrides.append((
+                    key, self.schema_paths[id(previous)],
+                    self.schema_paths[id(schema)]))
+        table[key] = schema
 
     def _load(self) -> None:
         """Index each schema by its path, its ``$id``, and its compatibles.
 
-        A directory that does not exist leaves the index empty. A compatible
-        declared by a later file replaces the schema stored for that string.
+        A directory that does not exist contributes nothing. A compatible
+        or ``$id`` declared by a later file replaces the schema stored for
+        it, and directories are loaded lowest priority first, so the
+        highest-priority directory wins.
         """
-        if not os.path.isdir(self.binding_dir):
-            return
-        for root, _dirs, files in os.walk(self.binding_dir):
-            for filename in files:
-                if not filename.endswith((".yaml", ".yml")):
-                    continue
-                path = os.path.realpath(os.path.join(root, filename))
-                schema = utils.load_yaml(path)
-                if not isinstance(schema, dict):
-                    continue
-                self.by_path[path] = schema
-                self.schema_paths[id(schema)] = path
-                schema_id = schema.get("$id")
-                if isinstance(schema_id, str):
-                    self.by_id[schema_id.split("#", 1)[0]] = schema
-                for compatible in _schema_compatibles(schema):
-                    self.by_compat[compatible] = schema
+        for rank, binding_dir in enumerate(self.binding_dirs):
+            if not os.path.isdir(binding_dir):
+                continue
+            for root, _dirs, files in os.walk(binding_dir):
+                for filename in files:
+                    if not filename.endswith((".yaml", ".yml")):
+                        continue
+                    path = os.path.realpath(os.path.join(root, filename))
+                    schema = utils.load_yaml(path)
+                    if not isinstance(schema, dict):
+                        continue
+                    self.by_path[path] = schema
+                    self.schema_paths[id(schema)] = path
+                    self.schema_dirs[id(schema)] = rank
+                    schema_id = schema.get("$id")
+                    if isinstance(schema_id, str):
+                        self._replace(
+                            self.by_id, schema_id.split("#", 1)[0], schema)
+                    for compatible in _schema_compatibles(schema):
+                        self._replace(self.by_compat, compatible, schema)
+
+    def _in_dirs(self, relpath: str) -> Optional[dict]:
+        """Return the schema at ``relpath`` in the highest-priority directory."""
+        for binding_dir in reversed(self.binding_dirs):
+            document = self.by_path.get(
+                os.path.realpath(os.path.join(binding_dir, relpath)))
+            if document is not None:
+                return document
+        return None
 
     def schema_for(self, compatibles: Iterable[str]) -> Optional[dict]:
         """Return the schema for the first compatible that this index has."""
@@ -293,10 +340,18 @@ class BindingIndex:
         """Return the referenced fragment and the document that holds it.
 
         A fragment-only ref is resolved in ``current_schema``. Any other
-        ref is found by ``$id``, then by a path under the binding directory,
-        then by a filename that occurs once in the index. A document that
-        cannot be found returns ``(None, None)``. A document that is found
-        but whose fragment is missing returns ``(None, document)``.
+        ref is found by ``$id``, then by a path under a binding directory,
+        then by filename. Where several directories hold a candidate the
+        highest-priority directory is used. A filename that occurs more
+        than once within that directory is ambiguous and is not resolved.
+
+        A relative ref is looked for beside the schema that names it, and
+        then at the same place in the other directories, so a binding in
+        one directory can refer to a schema that only another one carries.
+
+        A document that cannot be found returns ``(None, None)``. A
+        document that is found but whose fragment is missing returns
+        ``(None, document)``.
         """
         if not isinstance(ref, str):
             return None, None
@@ -308,24 +363,34 @@ class BindingIndex:
                 parsed = urlparse(document_ref)
                 candidate = parsed.path if parsed.scheme else document_ref
                 if candidate.startswith("/schemas/"):
-                    candidate = candidate[len("/schemas/"):]
-                    candidate = os.path.join(self.binding_dir, candidate)
+                    document = self._in_dirs(candidate[len("/schemas/"):])
                 elif os.path.isabs(candidate):
-                    candidate = os.path.join(
-                        self.binding_dir, candidate.lstrip("/"))
+                    document = self._in_dirs(candidate.lstrip("/"))
                 else:
-                    current_path = self.schema_paths.get(
-                        id(current_schema),
-                        os.path.join(self.binding_dir, "_schema.yaml"))
-                    candidate = os.path.join(
-                        os.path.dirname(current_path), candidate)
-                document = self.by_path.get(os.path.realpath(candidate))
+                    current_path = self.schema_paths.get(id(current_schema))
+                    if current_path is None:
+                        document = self._in_dirs(candidate)
+                    else:
+                        current_dir = os.path.dirname(current_path)
+                        document = self.by_path.get(os.path.realpath(
+                            os.path.join(current_dir, candidate)))
+                        if document is None:
+                            own_dir = self.binding_dirs[
+                                self.schema_dirs[id(current_schema)]]
+                            document = self._in_dirs(os.path.join(
+                                os.path.relpath(current_dir, own_dir),
+                                candidate))
             if document is None:
                 basename = os.path.basename(urlparse(document_ref).path)
                 matches = [
                     schema for path, schema in self.by_path.items()
                     if os.path.basename(path) == basename
                 ]
+                if matches:
+                    top = max(self.schema_dirs[id(m)] for m in matches)
+                    matches = [
+                        m for m in matches if self.schema_dirs[id(m)] == top
+                    ]
                 if len(matches) == 1:
                     document = matches[0]
         if document is None:
@@ -586,8 +651,23 @@ def _apply_ip_fixups(qdma_endpoints, rfdc_nodes, index: BindingIndex) -> None:
         _prune_rfdc_children(node, allowed)
 
 
-def prune_linux_dt_bindings(tree, binding_dir: str) -> dict:
+def binding_search_dirs() -> List[str]:
+    """Return the directories bindings are loaded from, lowest priority first.
+
+    The bindings bundled beside this assist come first. A ``bindings``
+    directory in any lopper data root (--data-dir, LOPPER_DATA_PATH, the
+    user data directory) follows and overrides them.
+    """
+    bundled = os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), "yaml_bindings")
+    return lopper.datapath.data_dirs(BINDINGS_SUBDIR, bundled)
+
+
+def prune_linux_dt_bindings(tree, binding_dir) -> dict:
     """Remove properties whose names the node's own schema does not declare.
+
+    ``binding_dir`` is one directory of bindings or a list of them, lowest
+    priority first.
 
     The allowlist is the common Linux property set plus names from that
     one schema, including the selected branches and any resolved $ref.
@@ -609,8 +689,22 @@ def prune_linux_dt_bindings(tree, binding_dir: str) -> dict:
     index = BindingIndex(binding_dir)
     if not index.by_compat:
         lopper.log._warning(
-            f"binding prune: no YAML bindings in {binding_dir}")
+            "binding prune: no YAML bindings in "
+            + ", ".join(index.binding_dirs))
         return stats
+
+    if index.overrides:
+        # Overriding is what a later directory is for, so this is not a
+        # warning. It is still said, because a stale external copy taking
+        # over from a newer bundled binding is otherwise invisible.
+        winners = sorted({os.path.dirname(won) for _, _, won in index.overrides})
+        lopper.log._info(
+            f"binding prune: {len(index.overrides)} binding(s) overridden "
+            f"by {', '.join(winners)}")
+        for what, lost, won in index.overrides:
+            lopper.log._debug(
+                f"binding prune: {what}: {won} overrides {lost}")
+    stats["overrides"] = len(index.overrides)
 
     qdma_endpoints = []
     rfdc_nodes = []

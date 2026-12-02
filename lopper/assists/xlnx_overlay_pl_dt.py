@@ -34,7 +34,7 @@ sys.path.append(os.path.dirname(__file__))
 _init(__name__)
 import common_utils as utils
 from baremetalconfig_xlnx import *
-from linux_binding_prune_xlnx import prune_linux_dt_bindings
+from linux_binding_prune_xlnx import binding_search_dirs, prune_linux_dt_bindings
 from lopper_lib import cell_value_get, parse_address_map
 
 
@@ -965,9 +965,7 @@ def xlnx_generate_overlay_dt(tgt_node, sdt, options):
     disable_hierarchical_nodes(overlay_tree)
 
     if not node_specs:
-        binding_dir = os.path.join(
-            os.path.dirname(os.path.realpath(__file__)), "yaml_bindings")
-        prune_linux_dt_bindings(overlay_tree, binding_dir)
+        prune_linux_dt_bindings(overlay_tree, binding_search_dirs())
 
     # Clean overlay properties
     clean_overlay_properties(overlay_tree)

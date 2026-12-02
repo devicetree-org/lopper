@@ -24,7 +24,7 @@ import common_utils as utils
 from domain_access import update_mem_node
 from openamp_xlnx import xlnx_openamp_keep_node
 from xlnx_rpu_linker import linker_referenced_nodes
-from linux_binding_prune_xlnx import prune_linux_dt_bindings
+from linux_binding_prune_xlnx import binding_search_dirs, prune_linux_dt_bindings
 
 
 def _node_must_be_preserved(node, tree, linker_nodes=None):
@@ -447,7 +447,7 @@ def xlnx_generate_domain_dts(tgt_node, sdt, options):
     linux_ignore_ip_list += versal_gen2_linux_ignore_ip_list
 
     if linux_dt:
-        binding_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "yaml_bindings")
+        binding_dir = binding_search_dirs()
 
     mapped_children_nodes = []
     # Read before the walk: the prune deletes nodes as it goes, so the
