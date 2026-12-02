@@ -20,6 +20,12 @@ pipeline drive it through the same script the tests use.
 The pipeline depends on `cpp` and `dtc`. Tests skip when those aren't
 available so that environments without a toolchain can still run the
 rest of the suite.
+
+It also depends on the upstream sources each board is built from. Those
+are found in lopper/data/upstream/ or in the `upstream` directory of a
+lopper data root (LOPPER_DATA_PATH), and they do not have to be carried
+in the lopper tree. A board whose sources are in neither place is
+skipped rather than failed.
 """
 
 import shutil
@@ -30,9 +36,36 @@ from pathlib import Path
 import pytest
 import yaml
 
+import lopper.datapath
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BOARDS_ROOT = REPO_ROOT / 'lopper' / 'data' / 'boards'
 BUILD_SCRIPT = REPO_ROOT / 'scripts' / 'build-board-sdt.py'
+UPSTREAM_ROOT = REPO_ROOT / 'lopper' / 'data' / 'upstream'
+UPSTREAM_MANIFEST = REPO_ROOT / 'scripts' / 'upstream-manifest.yaml'
+
+
+def _missing_upstream(board_name, no_zephyr=False):
+    """Return the upstream files this board needs that cannot be found.
+
+    The manifest that drives scripts/sync-upstream.py lists every file a
+    board is built from, so it is the record of what has to be present.
+    Each one is looked for where the pipeline itself looks: the lopper
+    tree, then each data root.
+    """
+    manifest = yaml.safe_load(UPSTREAM_MANIFEST.read_text())
+    sources = manifest.get('sources') or {}
+    files = (manifest.get('boards') or {}).get(board_name, {}).get('files') or {}
+    missing = []
+    for source, names in files.items():
+        if no_zephyr and source == 'zephyr':
+            continue
+        subdir = sources[source]['target_subdir']
+        for name in names or []:
+            rel = f'{subdir}/{name}'
+            if lopper.datapath.data_find(rel, 'upstream', str(UPSTREAM_ROOT)) is None:
+                missing.append(rel)
+    return missing
 
 
 def _have_tools():
@@ -52,7 +85,18 @@ pytestmark = [
 
 def _run_pipeline(board_name, outdir, no_zephyr=False, no_template=False,
                   domains_overlay=None):
-    """Drive the full pipeline for one board via scripts/build-board-sdt.py."""
+    """Drive the full pipeline for one board via scripts/build-board-sdt.py.
+
+    Skips when the board's upstream sources are not available.
+    """
+    missing = _missing_upstream(board_name, no_zephyr=no_zephyr)
+    if missing:
+        pytest.skip(
+            f"upstream sources for {board_name} not available "
+            f"({len(missing)} missing, e.g. {missing[0]}). Keep them in "
+            f"lopper/data/upstream/ or name a data directory that has "
+            f"them under upstream/ with LOPPER_DATA_PATH.")
+
     cmd = [sys.executable, str(BUILD_SCRIPT),
            '--board', board_name,
            '--output-dir', str(outdir)]
