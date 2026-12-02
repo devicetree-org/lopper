@@ -81,6 +81,58 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 LOPPER_PY = REPO_ROOT / 'lopper.py'
 BOARDS_ROOT = REPO_ROOT / 'lopper' / 'data' / 'boards'
 
+# Upstream sources. A board's source.yaml names them by their path in the
+# lopper tree, and they are looked for there and in the `upstream`
+# directory of each lopper data root (--data-dir, LOPPER_DATA_PATH), so
+# they do not have to be carried in the lopper tree at all.
+UPSTREAM_PREFIX = 'lopper/data/upstream/'
+UPSTREAM_ROOT = REPO_ROOT / 'lopper' / 'data' / 'upstream'
+UPSTREAM_SUBDIR = 'upstream'
+
+sys.path.insert(0, str(REPO_ROOT))
+import lopper.datapath
+
+
+def _upstream_dirs():
+    """Every directory holding upstream sources, highest priority first."""
+    return [Path(d) for d in reversed(
+        lopper.datapath.data_dirs(UPSTREAM_SUBDIR, str(UPSTREAM_ROOT)))]
+
+
+def _resolve_input(path):
+    """Locate the file a source.yaml names.
+
+    An upstream file is taken from the highest-priority directory that
+    has it. Anything else is relative to the repo root, as it always was.
+    Returns the path and the directories searched, the latter for the
+    error message when the file is nowhere.
+    """
+    if not path.startswith(UPSTREAM_PREFIX):
+        return REPO_ROOT / path, [REPO_ROOT]
+    rel = path[len(UPSTREAM_PREFIX):]
+    searched = _upstream_dirs() or [UPSTREAM_ROOT]
+    for d in searched:
+        if (d / rel).is_file():
+            return d / rel, searched
+    return searched[-1] / rel, searched
+
+
+def _resolve_include(path):
+    """Expand an include path a source.yaml names into the directories to use.
+
+    An upstream directory can be split over several places, some files
+    in the lopper tree and the rest in a data root, so every copy of it
+    is returned, highest priority first, and cpp searches them in that
+    order. A directory that exists nowhere is passed through unchanged:
+    cpp ignores it, which is what has always happened to the entries a
+    source.yaml lists for completeness.
+    """
+    if not path.startswith(UPSTREAM_PREFIX):
+        return [REPO_ROOT / path]
+    rel = path[len(UPSTREAM_PREFIX):]
+    found = [d / rel for d in _upstream_dirs() if (d / rel).is_dir()]
+    return found or [UPSTREAM_ROOT / rel]
+
 
 def _inc_args(include_dirs):
     """Expand a list of include dirs into repeated `-I <dir>` lopper args.
@@ -122,16 +174,23 @@ def _flatten(block, board_name, label, outdir, verbose):
     """Run cpp + dtc on one side (linux or zephyr) of the board.
 
     The board's source.yaml declares the input .dts file (relative
-    to the repo root) and the cpp include search path. A
+    to the repo root) and the cpp include search path. Upstream sources
+    among them may live in a lopper data root instead of the lopper tree;
+    see _resolve_input() and _resolve_include(). A
     `dtc_force: true` on the block adds `-f` to the dtc invocation —
     needed when the input tree has unresolved phandles that aren't
     in scope for inventory extraction (e.g. the i.MX 8MM Zephyr
     side's pinctrl phandles into the unvendored hal_nxp module).
     """
-    input_path = REPO_ROOT / block['input']
-    include_paths = [REPO_ROOT / p for p in block['include_paths']]
+    input_path, searched = _resolve_input(block['input'])
+    include_paths = [d for p in block['include_paths']
+                     for d in _resolve_include(p)]
     if not input_path.is_file():
-        raise PipelineError(f"{label} input DT missing: {input_path}")
+        raise PipelineError(
+            f"{label} input DT missing: {block['input']}\n"
+            f"  looked in: {', '.join(str(d) for d in searched)}\n"
+            f"  upstream sources kept outside the lopper tree are found "
+            f"through --data-dir or LOPPER_DATA_PATH")
 
     pp_dts = outdir / f'{board_name}-{label}.pp.dts'
     flat_dts = outdir / f'{board_name}-{label}.flat.dts'
@@ -401,9 +460,32 @@ def main():
                         "SoC-facts YAML you keep in your own repo at "
                         "<DIR>/data/socs/ (searched before the shipped "
                         "lopper/data/socs/). Repeatable.")
+    p.add_argument('--data-dir', action='append', default=[],
+                   metavar='DIR',
+                   help="lopper data directory. Upstream sources are "
+                        "looked for in <DIR>/upstream/ before the copies "
+                        "in the lopper tree, so they can be kept outside "
+                        "it. Repeatable, a later one overrides an earlier "
+                        "one. Also set by LOPPER_DATA_PATH (colon "
+                        "separated), which these take priority over.")
     p.add_argument('-v', '--verbose', action='store_true',
                    help="print each cpp/dtc/lopper invocation")
     args = p.parse_args()
+
+    # Data directories go into the environment rather than onto each
+    # command line: that is where this script reads them from, and every
+    # lopper run it starts inherits the same set. Appending keeps them
+    # above whatever LOPPER_DATA_PATH already held, since a later entry
+    # wins. Resolved against the user's cwd, like the other paths below.
+    if args.data_dir:
+        dirs = [str(Path(d).resolve()) for d in args.data_dir]
+        for d in dirs:
+            if not Path(d).is_dir():
+                print(f"warning: data directory {d} not found, ignoring",
+                      file=sys.stderr)
+        existing = os.environ.get(lopper.datapath.DATA_PATH_ENV)
+        os.environ[lopper.datapath.DATA_PATH_ENV] = ':'.join(
+            ([existing] if existing else []) + [d for d in dirs if Path(d).is_dir()])
 
     output_dir = args.output_dir or (Path.cwd() / f'{args.board}-build')
 
