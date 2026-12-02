@@ -473,8 +473,9 @@ def _apply_schema(instance: Dict[str, object], fragment, index: BindingIndex,
                               allowed, forbidden, resolving)
                 resolving.remove(marker)
             elif target is None and not ref.startswith("#"):
-                # A schema we do not ship cannot contribute its properties,
-                # so anything it documents would be silently pruned.
+                # A schema that cannot be found cannot contribute its
+                # properties. Record it: the caller must not prune a node
+                # against a list known to be missing names.
                 index.unresolved_refs.add(ref)
 
     _merge_declared(fragment, allowed, forbidden)
@@ -522,20 +523,41 @@ def _apply_schema(instance: Dict[str, object], fragment, index: BindingIndex,
             allowed.discard(required[0])
 
 
+def node_allowlist(node, schema: Optional[dict],
+                   index: BindingIndex) -> Tuple[Set[str], Set[str]]:
+    """Return the names this node may keep, and the refs it could not follow.
+
+    The first set starts with the common Linux properties. Names from
+    ``schema`` are added and forbidden names are removed. With no schema
+    it is only the common set.
+
+    The second set holds each external ``$ref`` met while walking the
+    schema for this node that could not be resolved. When it is not empty
+    the first set is incomplete: the schema says more properties are
+    valid than could be read, so it must not be used to delete anything.
+    """
+    allowed = set(_LINUX_COMMON_PROPS)
+    forbidden: Set[str] = set()
+    unresolved: Set[str] = set()
+    if schema:
+        # The walk records misses on the index. Collect this node's own
+        # separately, then fold them back into the run-wide set.
+        seen, index.unresolved_refs = index.unresolved_refs, unresolved
+        try:
+            _apply_schema(_node_instance(node), schema, index, schema,
+                          allowed, forbidden, set())
+        finally:
+            index.unresolved_refs = seen | unresolved
+    return allowed - forbidden, unresolved
+
+
 def allowed_properties_for_node(node, schema: Optional[dict],
                                 index: BindingIndex) -> Set[str]:
     """Return the property names this node may keep.
 
-    The set starts with the common Linux properties. Names from
-    ``schema`` are added and forbidden names are removed. With no schema
-    the result is only the common set.
+    See node_allowlist(), which also reports whether the set is complete.
     """
-    allowed = set(_LINUX_COMMON_PROPS)
-    forbidden: Set[str] = set()
-    if schema:
-        _apply_schema(_node_instance(node), schema, index, schema,
-                      allowed, forbidden, set())
-    return allowed - forbidden
+    return node_allowlist(node, schema, index)[0]
 
 
 def _compatibles(node) -> List[str]:
@@ -637,7 +659,8 @@ def _apply_ip_fixups(qdma_endpoints, rfdc_nodes, index: BindingIndex) -> None:
     """Disable recorded QDMA endpoints and prune RFDC children.
 
     Each RFDC node's children use the allowlist of that node's own schema.
-    An RFDC node whose schema was not loaded keeps its children.
+    An RFDC node whose schema was not loaded, or whose schema refers to
+    one that could not be resolved, keeps its children.
     """
     for node in qdma_endpoints:
         _disable_qdma_endpoint(node)
@@ -647,7 +670,9 @@ def _apply_ip_fixups(qdma_endpoints, rfdc_nodes, index: BindingIndex) -> None:
         schema = index.schema_for(compat)
         if schema is None:
             continue
-        allowed = allowed_properties_for_node(node, schema, index)
+        allowed, unresolved = node_allowlist(node, schema, index)
+        if unresolved:
+            continue
         _prune_rfdc_children(node, allowed)
 
 
@@ -671,10 +696,16 @@ def prune_linux_dt_bindings(tree, binding_dir) -> dict:
 
     The allowlist is the common Linux property set plus names from that
     one schema, including the selected branches and any resolved $ref.
-    It is not the union of every binding. An unresolved external $ref
-    contributes no names, so properties documented only there are removed.
-    A node with no matching schema is left unchanged except for SDT
-    metadata, which is removed from every node.
+    It is not the union of every binding. A node with no matching schema
+    is left unchanged except for SDT metadata, which is removed from every
+    node.
+
+    A node whose schema refers to one that cannot be resolved is treated
+    the same way: metadata is removed and every other property is kept.
+    The missing schema documents properties that cannot be read, so the
+    allowlist is known to be incomplete, and pruning against it would
+    delete valid properties. Each such node is named in the log with the
+    reference it was missing, and counted in ``stats["safe_mode"]``.
 
     QDMA PCI endpoints and RFDC nodes are recorded during the walk. After
     the schema pass, an endpoint whose status is okay is set to disabled,
@@ -683,7 +714,7 @@ def prune_linux_dt_bindings(tree, binding_dir) -> dict:
     unchanged.
     """
     stats = {
-        "visited": 0, "matched": 0, "unknown": 0,
+        "visited": 0, "matched": 0, "unknown": 0, "safe_mode": 0,
         "props_pruned": 0, "sdt_stripped": 0,
     }
     index = BindingIndex(binding_dir)
@@ -721,21 +752,34 @@ def prune_linux_dt_bindings(tree, binding_dir) -> dict:
         schemas_by_path[node.abs_path] = schema
         if schema:
             stats["matched"] += 1
-            allowed = allowed_properties_for_node(node, schema, index)
-            _prune_node(node, allowed, stats)
+            allowed, unresolved = node_allowlist(node, schema, index)
+            if unresolved:
+                # Safe mode. The schema points at one we cannot read, so
+                # the allowlist is missing names and cannot be trusted to
+                # delete with.
+                stats["safe_mode"] += 1
+                lopper.log._info(
+                    f"binding prune: {node.abs_path} not pruned, its "
+                    f"binding refers to a schema that was not found: "
+                    + ", ".join(sorted(unresolved)))
+                _strip_metadata(node, stats)
+            else:
+                _prune_node(node, allowed, stats)
         else:
             stats["unknown"] += 1
             _strip_metadata(node, stats)
 
     lopper.log._info(
         f"binding prune: matched={stats['matched']} "
-        f"unknown={stats['unknown']} props_removed="
-        f"{stats['props_pruned'] + stats['sdt_stripped']}")
-    if index.unresolved_refs:
+        f"unknown={stats['unknown']} safe_mode={stats['safe_mode']} "
+        f"props_removed={stats['props_pruned'] + stats['sdt_stripped']}")
+    if stats["safe_mode"]:
         lopper.log._warning(
-            "linux_dt binding prune: unresolved $ref(s), properties they "
-            "document were pruned: "
-            + ", ".join(sorted(index.unresolved_refs)))
+            f"linux_dt binding prune: {stats['safe_mode']} node(s) left "
+            f"unpruned, their bindings refer to schemas that were not "
+            f"found: " + ", ".join(sorted(index.unresolved_refs))
+            + ". Supply them with --data-dir or LOPPER_DATA_PATH "
+            "to prune these nodes.")
     stats["unresolved_refs"] = sorted(index.unresolved_refs)
     _apply_ip_fixups(qdma_endpoints, rfdc_nodes, index)
     return stats

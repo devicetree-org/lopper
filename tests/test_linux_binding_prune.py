@@ -412,13 +412,18 @@ def test_prune_keeps_a_property_documented_in_another_directory(tmp_path):
         stats = prune_linux_dt_bindings(tree, dirs)
         return node, stats
 
+    # Without the referenced schema the node is not pruned at all.
     node, stats = run(str(bundled))
-    assert not node.props("num-cs")
+    assert node.propval("num-cs", list) == [2]
+    assert node.propval("undocumented", list) == [1]
+    assert stats["safe_mode"] == 1
     assert stats["unresolved_refs"] == ["/schemas/spi/spi-controller.yaml#"]
 
+    # With it, the node is pruned against the complete list.
     node, stats = run([str(bundled), str(external)])
     assert node.propval("num-cs", list) == [2]
     assert not node.props("undocumented")
+    assert stats["safe_mode"] == 0
     assert stats["unresolved_refs"] == []
 
 
@@ -441,3 +446,107 @@ def test_search_dirs_are_bundled_then_data_roots(tmp_path, monkeypatch):
 
     assert binding_search_dirs() == [
         only_bundled[0], str((root / BINDINGS_SUBDIR).resolve())]
+
+
+# ---------------------------------------------------------------------------
+# Safe mode: a binding that refers to a schema that cannot be found
+# ---------------------------------------------------------------------------
+
+def test_unresolved_ref_keeps_properties_and_strips_metadata(tmp_path):
+    _write_schema(tmp_path, "device.yaml",
+                  _device_schema("/schemas/spi/spi-controller.yaml#"))
+    _write_schema(tmp_path, "other.yaml", {
+        "properties": {"compatible": {"const": "vendor,other"}},
+    })
+
+    tree = LopperTree()
+    spi = LopperNode(-1, "/spi@0")
+    spi["compatible"] = ["vendor,spi"]
+    spi["num-cs"] = [2]
+    spi["undocumented"] = [1]
+    spi["xlnx,rable"] = [1]
+    tree + spi
+    # A node whose binding is complete is still pruned in the same run.
+    other = LopperNode(-1, "/other@0")
+    other["compatible"] = ["vendor,other"]
+    other["undocumented"] = [1]
+    tree + other
+
+    stats = prune_linux_dt_bindings(tree, str(tmp_path))
+
+    assert spi.propval("num-cs", list) == [2]
+    assert spi.propval("undocumented", list) == [1]
+    assert not spi.props("xlnx,rable")
+    assert not other.props("undocumented")
+    assert stats["matched"] == 2
+    assert stats["safe_mode"] == 1
+    assert stats["props_pruned"] == 1
+    assert stats["sdt_stripped"] == 1
+
+
+def test_unresolved_ref_is_reported_with_the_node(tmp_path, caplog):
+    import logging
+    _write_schema(tmp_path, "device.yaml",
+                  _device_schema("/schemas/spi/spi-controller.yaml#"))
+    tree = LopperTree()
+    spi = LopperNode(-1, "/spi@0")
+    spi["compatible"] = ["vendor,spi"]
+    tree + spi
+
+    with caplog.at_level(logging.INFO):
+        prune_linux_dt_bindings(tree, str(tmp_path))
+
+    per_node = [r.getMessage() for r in caplog.records
+                if "/spi@0" in r.getMessage()]
+    assert per_node and "/schemas/spi/spi-controller.yaml#" in per_node[0]
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelno == logging.WARNING]
+    assert any("1 node(s) left unpruned" in w for w in warnings)
+
+
+def test_unresolved_ref_in_a_branch_not_taken_does_not_stop_pruning(tmp_path):
+    _write_schema(tmp_path, "device.yaml", {
+        "properties": {
+            "compatible": {"const": "vendor,spi"},
+            "mode": {},
+        },
+        "allOf": [{
+            "if": {"required": ["mode"],
+                   "properties": {"mode": {"const": 1}}},
+            "then": {"$ref": "/schemas/missing.yaml#"},
+            "else": {"properties": {"else-property": {}}},
+        }],
+    })
+
+    def run(mode):
+        tree = LopperTree()
+        node = LopperNode(-1, "/spi@0")
+        node["compatible"] = ["vendor,spi"]
+        node["mode"] = [mode]
+        node["undocumented"] = [1]
+        tree + node
+        return node, prune_linux_dt_bindings(tree, str(tmp_path))
+
+    node, stats = run(2)
+    assert not node.props("undocumented")
+    assert stats["safe_mode"] == 0
+
+    node, stats = run(1)
+    assert node.propval("undocumented", list) == [1]
+    assert stats["safe_mode"] == 1
+
+
+def test_rfdc_children_stay_when_its_schema_has_an_unresolved_ref(tmp_path):
+    _write_schema(tmp_path, "rfdc.yaml", {
+        "properties": {
+            "compatible": {"const": "xlnx,usp-rf-data-converter-2.6"},
+            "reg": {},
+        },
+        "allOf": [{"$ref": "/schemas/missing.yaml#"}],
+    })
+    tree, _qdma, rfdc, child = _qdma_and_rfdc_tree()
+
+    prune_linux_dt_bindings(tree, str(tmp_path))
+
+    assert child.propval("xlnx,mixer-mode", list) == [1]
+    assert rfdc.child_nodes
