@@ -20,6 +20,7 @@ from lopper import LopperSDT
 from lopper.log import _warning, _info, _error, _debug
 import logging
 from lopper import lopper_directory
+from lopper.datapath import add_data_root
 
 global device_tree
 device_tree = None
@@ -135,6 +136,11 @@ def usage():
     print('  -i, --input         process supplied input device tree description')
     print('  -I, --input-dirs    colon separated list of directories to search for input files (any type)')
     print('                      input directories can also be set by environment variable LOPPER_INPUT_DIRS')
+    print('    , --data-dir      directory holding data lopper does not carry itself (bindings, schemas,')
+    print('                      upstream sources). May be repeated; a later one overrides an earlier one,')
+    print('                      and all of them override what lopper bundles')
+    print('                      can also be set by environment variable LOPPER_DATA_PATH (colon separated);')
+    print('                      --data-dir on the command line takes priority over it')
     print('  -a, --assist        load specified python assist (for node or output processing)' )
     print('  -A, --assist-paths  colon separated lists of paths to search for assist loading' )
     print('    , --enhanced      when writing output files, do enhanced processing (this includes phandle replacement, comments, etc' )
@@ -240,7 +246,7 @@ def main():
                                      "force","verbose","help","input=","output=","dryrun",
                                      "assist=","server", "auto", "permissive", 'symbols', "collect-aliases", "xlate=",
                                      "no-libfdt", "overlay", "cfgfile=", "cfgval=", "input-dirs",
-                                     "memmap=", "cpumap=", "cpumap-expand", "drc=",
+                                     "memmap=", "cpumap=", "cpumap-expand", "drc=", "data-dir=",
                                      "emit-overlay-sidecar", "emit-overlay-dtso",
                                      "emit-embedded-overlays"] )
     except getopt.GetoptError as err:
@@ -270,6 +276,8 @@ def main():
             load_paths += a.split(":")
         elif o in ('-I', '--input-dirs'):
             input_dirs += a.split(":")
+        elif o in ('--data-dir',):
+            add_data_root(a)
         elif o in ('-O', '--outdir'):
             outdir = a
         elif o in ('-D', '--debug'):
