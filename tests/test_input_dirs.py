@@ -1,6 +1,11 @@
 """
 Tests for the input search directories: -I, --input-dirs and
 LOPPER_INPUT_DIRS all name directories that input files are found in.
+
+-A and --assist-paths name directories as well. They are documented for
+assists, but lopper combines every search directory into one list, so an
+input file is found through them too. That is what these tests use to
+show the option was taken.
 """
 
 import os
@@ -90,5 +95,26 @@ def test_long_option_with_separate_argument(inputs):
 def test_environment_variable(inputs):
     sdt, ext, out = inputs
     result = _run(sdt, out, env={"LOPPER_INPUT_DIRS": str(ext)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _lop_applied(out)
+
+
+def test_assist_paths_short_option(inputs):
+    sdt, ext, out = inputs
+    result = _run(sdt, out, "-A", str(ext))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _lop_applied(out)
+
+
+def test_assist_paths_long_option_with_equals(inputs):
+    sdt, ext, out = inputs
+    result = _run(sdt, out, f"--assist-paths={ext}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _lop_applied(out)
+
+
+def test_assist_paths_long_option_with_separate_argument(inputs):
+    sdt, ext, out = inputs
+    result = _run(sdt, out, "--assist-paths", str(ext))
     assert result.returncode == 0, result.stdout + result.stderr
     assert _lop_applied(out)

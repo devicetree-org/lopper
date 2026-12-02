@@ -272,7 +272,7 @@ def main():
             inputfiles.append(a)
         elif o in ('-a', '--assist'):
             cmdline_assists.append(a)
-        elif o in ('-A', '--assist-path'):
+        elif o in ('-A', '--assist-paths'):
             load_paths += a.split(":")
         elif o in ('-I', '--input-dirs'):
             input_dirs += a.split(":")
