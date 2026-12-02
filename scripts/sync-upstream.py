@@ -26,6 +26,11 @@ Usage:
     # Dry-run (show what would happen, change nothing):
     LINUX_SRC=/path/to/linux scripts/sync-upstream.py --dry-run
 
+    # Sync somewhere other than the lopper tree, e.g. the `upstream`
+    # directory of a lopper data root (see --data-dir, LOPPER_DATA_PATH):
+    LINUX_SRC=/path/to/linux scripts/sync-upstream.py \\
+        --target /path/to/lopper-data/upstream
+
 Reproducibility comes from the exact SHA, which is always recorded.
 The script accepts whatever the checkout is currently at — exact tag,
 post-tag commit, branch tip — and records the resolved tag-or-describe
@@ -108,8 +113,19 @@ def validate_source(src_dir, tag_pattern, source_name=None):
     return describe, sha
 
 
-def sync_source(source, dry_run=False):
-    """Sync one source. Returns True on success, False on skip."""
+def _show(path):
+    """A path relative to the repo when it is inside it, absolute otherwise."""
+    try:
+        return path.relative_to(REPO_ROOT)
+    except ValueError:
+        return path
+
+
+def sync_source(source, dry_run=False, upstream_root=UPSTREAM_ROOT):
+    """Sync one source into ``upstream_root``.
+
+    Returns True on success, False on skip.
+    """
     env_var = source['env_var']
     src_path = os.environ.get(env_var)
     if not src_path:
@@ -124,9 +140,9 @@ def sync_source(source, dry_run=False):
         print(f"  [{source['name']}] error: {e}", file=sys.stderr)
         return False
 
-    target = UPSTREAM_ROOT / source['target_subdir']
+    target = upstream_root / source['target_subdir']
     print(f"  [{source['name']}] {src_dir}  ref={describe}  commit={sha[:12]}")
-    print(f"  [{source['name']}] target: {target.relative_to(REPO_ROOT)}")
+    print(f"  [{source['name']}] target: {_show(target)}")
 
     if dry_run:
         print(f"  [{source['name']}] DRY-RUN: would copy {len(source['files'])} file(s)")
@@ -233,7 +249,17 @@ def main():
                    help='Sync just this source (e.g. linux, zephyr, linux-xlnx)')
     p.add_argument('-n', '--dry-run', action='store_true',
                    help='Show what would be done without changing anything')
+    p.add_argument('--target', metavar='DIR', default=None,
+                   help='Directory to sync into, in place of '
+                        'lopper/data/upstream/. Each source goes into its '
+                        'own subdirectory of it, and only those '
+                        'subdirectories are replaced. Use the `upstream` '
+                        'directory of a lopper data root to keep the files '
+                        'outside the lopper tree.')
     args = p.parse_args()
+
+    upstream_root = (Path(args.target).resolve() if args.target
+                     else UPSTREAM_ROOT)
 
     manifest = load_manifest()
     sources = assemble_sources(manifest)
@@ -244,7 +270,7 @@ def main():
             sys.exit(f"error: --only {args.only} matched no source in manifest")
 
     print(f"Manifest: {MANIFEST_PATH.relative_to(REPO_ROOT)}")
-    print(f"Target:   {UPSTREAM_ROOT.relative_to(REPO_ROOT)}")
+    print(f"Target:   {_show(upstream_root)}")
     print(f"Mode:     {'DRY-RUN' if args.dry_run else 'SYNC'}")
     print()
 
@@ -252,7 +278,8 @@ def main():
     skipped = 0
     failed = 0
     for source in sources:
-        result = sync_source(source, dry_run=args.dry_run)
+        result = sync_source(source, dry_run=args.dry_run,
+                             upstream_root=upstream_root)
         if result is True:
             ok += 1
         elif result is False and os.environ.get(source['env_var']) is None:
