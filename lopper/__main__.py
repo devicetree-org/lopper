@@ -245,7 +245,7 @@ def main():
                                      "schema=", "save-temps", "version", "werror","target=", "dump",
                                      "force","verbose","help","input=","output=","dryrun",
                                      "assist=","server", "auto", "permissive", 'symbols', "collect-aliases", "xlate=",
-                                     "no-libfdt", "overlay", "cfgfile=", "cfgval=", "input-dirs",
+                                     "no-libfdt", "overlay", "cfgfile=", "cfgval=", "input-dirs=",
                                      "memmap=", "cpumap=", "cpumap-expand", "drc=", "data-dir=",
                                      "emit-overlay-sidecar", "emit-overlay-dtso",
                                      "emit-embedded-overlays"] )
