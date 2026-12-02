@@ -20,6 +20,7 @@ identifies it.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import sys
@@ -236,21 +237,43 @@ class BindingIndex:
     The last file to declare a compatible replaces any earlier one.
     schema_for returns the schema for the first compatible on the node
     that is present in this index.
+
+    A reference directory holds schemas that bindings refer to but that
+    must not themselves choose how a node is pruned. Its files resolve a
+    ``$ref`` and are never matched against a node's compatible. The
+    generic schemas dtschema ships are the case in point: a binding needs
+    i2c-controller.yaml from there, but the same directory describes
+    simple-bus, and matching every bus node against that would prune
+    nodes no device binding was ever written for. Reference directories
+    sit below every binding directory.
     """
 
-    def __init__(self, binding_dirs) -> None:
+    def __init__(self, binding_dirs, reference_dirs=None) -> None:
         """Load every YAML binding under ``binding_dirs``.
 
         ``binding_dirs`` is one directory or a list of them, lowest
-        priority first.
+        priority first. ``reference_dirs`` is the same for directories
+        used only to resolve references.
         """
         if isinstance(binding_dirs, (str, os.PathLike)):
             binding_dirs = [binding_dirs]
-        self.binding_dirs: List[str] = []
+        if isinstance(reference_dirs, (str, os.PathLike)):
+            reference_dirs = [reference_dirs]
+        bindings: List[str] = []
         for binding_dir in binding_dirs:
             real = os.path.realpath(binding_dir)
-            if real not in self.binding_dirs:
-                self.binding_dirs.append(real)
+            if real not in bindings:
+                bindings.append(real)
+        # A directory named as both is a binding directory.
+        references: List[str] = []
+        for reference_dir in reference_dirs or []:
+            real = os.path.realpath(reference_dir)
+            if real not in references and real not in bindings:
+                references.append(real)
+        # One list, lowest priority first. The first _reference_count
+        # entries are the reference directories.
+        self.binding_dirs: List[str] = references + bindings
+        self._reference_count = len(references)
         self.by_compat: Dict[str, dict] = {}
         self.by_path: Dict[str, dict] = {}
         self.by_id: Dict[str, dict] = {}
@@ -278,7 +301,8 @@ class BindingIndex:
         A directory that does not exist contributes nothing. A compatible
         or ``$id`` declared by a later file replaces the schema stored for
         it, and directories are loaded lowest priority first, so the
-        highest-priority directory wins.
+        highest-priority directory wins. A schema in a reference directory
+        is indexed by path and ``$id`` only.
         """
         for rank, binding_dir in enumerate(self.binding_dirs):
             if not os.path.isdir(binding_dir):
@@ -298,6 +322,8 @@ class BindingIndex:
                     if isinstance(schema_id, str):
                         self._replace(
                             self.by_id, schema_id.split("#", 1)[0], schema)
+                    if rank < self._reference_count:
+                        continue
                     for compatible in _schema_compatibles(schema):
                         self._replace(self.by_compat, compatible, schema)
 
@@ -688,11 +714,36 @@ def binding_search_dirs() -> List[str]:
     return lopper.datapath.data_dirs(BINDINGS_SUBDIR, bundled)
 
 
-def prune_linux_dt_bindings(tree, binding_dir) -> dict:
+def reference_search_dirs() -> List[str]:
+    """Return the directories used only to resolve a ``$ref``.
+
+    That is the schema directory of dtschema, when it is installed. The
+    kernel bindings refer to the generic schemas it ships (graph.yaml,
+    i2c-controller.yaml, pci-bus.yaml and so on) and do not carry copies
+    of them.
+
+    dtschema is optional. Without it the list is empty, a reference into
+    it does not resolve, and the node that needed it is left unpruned and
+    reported, as for any other schema that cannot be found.
+
+    The package is located without importing it.
+    """
+    try:
+        spec = importlib.util.find_spec("dtschema")
+    except (ImportError, ValueError):
+        spec = None
+    if spec is None or not spec.submodule_search_locations:
+        return []
+    schemas = os.path.join(list(spec.submodule_search_locations)[0], "schemas")
+    return [os.path.realpath(schemas)] if os.path.isdir(schemas) else []
+
+
+def prune_linux_dt_bindings(tree, binding_dir, reference_dirs=None) -> dict:
     """Remove properties whose names the node's own schema does not declare.
 
     ``binding_dir`` is one directory of bindings or a list of them, lowest
-    priority first.
+    priority first. ``reference_dirs`` holds schemas that only resolve
+    references and are never matched against a node; see BindingIndex.
 
     The allowlist is the common Linux property set plus names from that
     one schema, including the selected branches and any resolved $ref.
@@ -717,11 +768,11 @@ def prune_linux_dt_bindings(tree, binding_dir) -> dict:
         "visited": 0, "matched": 0, "unknown": 0, "safe_mode": 0,
         "props_pruned": 0, "sdt_stripped": 0,
     }
-    index = BindingIndex(binding_dir)
+    index = BindingIndex(binding_dir, reference_dirs)
     if not index.by_compat:
         lopper.log._warning(
             "binding prune: no YAML bindings in "
-            + ", ".join(index.binding_dirs))
+            + ", ".join(index.binding_dirs[index._reference_count:]))
         return stats
 
     if index.overrides:

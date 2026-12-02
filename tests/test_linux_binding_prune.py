@@ -550,3 +550,116 @@ def test_rfdc_children_stay_when_its_schema_has_an_unresolved_ref(tmp_path):
 
     assert child.propval("xlnx,mixer-mode", list) == [1]
     assert rfdc.child_nodes
+
+
+# ---------------------------------------------------------------------------
+# Reference directories: schemas that resolve a $ref and match no node
+# ---------------------------------------------------------------------------
+
+def _reference_layout(tmp_path):
+    """A device binding, and a generic schema it refers to kept elsewhere.
+
+    The generic directory also describes a bus by compatible, the way the
+    directory dtschema ships describes simple-bus.
+    """
+    bindings, generic = _dirs(tmp_path, "bindings", "generic")
+    _write_schema(bindings, "device.yaml",
+                  _device_schema("/schemas/spi/spi-controller.yaml#"))
+    (generic / "spi").mkdir()
+    _write_schema(generic / "spi", "spi-controller.yaml",
+                  _controller_schema("num-cs"))
+    _write_schema(generic, "bus.yaml", {
+        "properties": {"compatible": {"const": "vendor,bus"}},
+    })
+    return bindings, generic
+
+
+def test_reference_directory_resolves_a_ref(tmp_path):
+    bindings, generic = _reference_layout(tmp_path)
+
+    index = BindingIndex(str(bindings), str(generic))
+
+    assert "num-cs" in _allowed(index, index.by_compat["vendor,spi"])
+    assert not index.unresolved_refs
+
+
+def test_reference_directory_is_not_matched_against_nodes(tmp_path):
+    bindings, generic = _reference_layout(tmp_path)
+
+    def run(reference_dirs, binding_dirs):
+        tree = LopperTree()
+        bus = LopperNode(-1, "/bus@0")
+        bus["compatible"] = ["vendor,bus"]
+        bus["undocumented"] = [1]
+        tree + bus
+        stats = prune_linux_dt_bindings(tree, binding_dirs, reference_dirs)
+        return bus, stats
+
+    # As a reference directory its bus schema leaves the bus node alone.
+    bus, stats = run(str(generic), str(bindings))
+    assert bus.propval("undocumented", list) == [1]
+    assert stats["matched"] == 0
+
+    # The same directory given as bindings would prune it, which is the
+    # behaviour a reference directory exists to avoid.
+    bus, stats = run(None, [str(generic), str(bindings)])
+    assert not bus.props("undocumented")
+    assert stats["matched"] == 1
+
+
+def test_binding_directory_overrides_a_reference_directory(tmp_path):
+    bindings, generic = _reference_layout(tmp_path)
+    (bindings / "spi").mkdir()
+    _write_schema(bindings / "spi", "spi-controller.yaml",
+                  _controller_schema("from-bindings"))
+
+    index = BindingIndex(str(bindings), str(generic))
+    allowed = _allowed(index, index.by_compat["vendor,spi"])
+
+    assert "from-bindings" in allowed
+    assert "num-cs" not in allowed
+
+
+def test_directory_given_as_both_is_a_binding_directory(tmp_path):
+    _bindings, generic = _reference_layout(tmp_path)
+
+    index = BindingIndex(str(generic), str(generic))
+
+    assert "vendor,bus" in index.by_compat
+
+
+def test_reference_search_dirs_is_the_installed_dtschema(monkeypatch):
+    import importlib.util
+    from lopper.assists import linux_binding_prune_xlnx as prune
+
+    dirs = prune.reference_search_dirs()
+    if importlib.util.find_spec("dtschema") is None:
+        assert dirs == []
+    else:
+        assert len(dirs) == 1
+        assert dirs[0].endswith("dtschema/schemas")
+
+    # Without dtschema there is nothing, and that is not an error.
+    monkeypatch.setattr(prune.importlib.util, "find_spec", lambda name: None)
+    assert prune.reference_search_dirs() == []
+
+
+def test_bundled_bindings_resolve_their_dtschema_refs():
+    """The bundled set against the real dtschema, when it is installed."""
+    import pytest
+    from lopper.assists import linux_binding_prune_xlnx as prune
+
+    reference_dirs = prune.reference_search_dirs()
+    if not reference_dirs:
+        pytest.skip("dtschema is not installed")
+
+    index = BindingIndex(prune.binding_search_dirs(), reference_dirs)
+
+    # Nothing dtschema describes by compatible may become a match.
+    assert "simple-bus" not in index.by_compat
+
+    node = LopperNode(-1, "/pcie@0")
+    schema = index.by_compat["xlnx,xdma-host-3.00"]
+    node["compatible"] = ["xlnx,xdma-host-3.00"]
+    _allowed_names, unresolved = prune.node_allowlist(node, schema, index)
+    assert "/schemas/pci/pci-bus.yaml#" not in unresolved

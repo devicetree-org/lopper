@@ -24,7 +24,8 @@ import common_utils as utils
 from domain_access import update_mem_node
 from openamp_xlnx import xlnx_openamp_keep_node
 from xlnx_rpu_linker import linker_referenced_nodes
-from linux_binding_prune_xlnx import binding_search_dirs, prune_linux_dt_bindings
+from linux_binding_prune_xlnx import (
+    binding_search_dirs, prune_linux_dt_bindings, reference_search_dirs)
 
 
 def _node_must_be_preserved(node, tree, linker_nodes=None):
@@ -646,6 +647,6 @@ def xlnx_generate_domain_dts(tgt_node, sdt, options):
                         node + LopperProp("interrupts-extended = <&cpu0_intc 9>")
                         break
 
-        prune_linux_dt_bindings(sdt.tree, binding_dir)
+        prune_linux_dt_bindings(sdt.tree, binding_dir, reference_search_dirs())
 
     return True
