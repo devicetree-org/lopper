@@ -58,6 +58,22 @@ VALID_MERGE_SCHEMES = frozenset({"replace", "append", "prepend", "delete"})
 # a suffix.
 LABEL_DIRECTIVE = "<<label"
 
+# A top-level "<<dts" node holds device tree content: nodes that are to be
+# compiled with the system device tree rather than joined to it afterwards.
+#
+# YAML inputs are joined once the system device tree has been compiled, so a
+# label that only a YAML defines does not exist while dtc is resolving the
+# tree's own references. Content under "<<dts" is the input saying that this
+# part is device tree source. It is lifted out, written as dts and handed to
+# dtc with the tree, which resolves references to it as it would for any
+# included file. Everything else in the input is joined as before.
+DTS_DIRECTIVE = "<<dts"
+
+# What the lifted content is stored under in the tree's metadata.
+DTS_CONTENT_KEY = "dts_content"
+
+_DTS_REF_RE = re.compile(r'^&[a-zA-Z_][a-zA-Z0-9_]*$')
+
 # dtc accepts a label matching [a-zA-Z_][a-zA-Z0-9_]*. Checking it here turns
 # what would be a dtc syntax error several steps later into one that names the
 # node and the value. Note this validates a label the user *asked* for; it is
@@ -1179,7 +1195,184 @@ class LopperJSON():
                     n.delete(p)
 
         lt.sync()
+        self._dts_content_lift( lt )
         return lt
+
+    @staticmethod
+    def _dts_number( raw, what ):
+        """Return the integer a yaml value stands for, or stop.
+
+        Accepts an integer, a string holding one (decimal or 0x hex), or a
+        size written for a person ("2GB", "512 MB"; powers of 1024). There
+        is no default: a value that cannot be read is an error.
+        """
+        if isinstance(raw, (list, tuple)):
+            if len(raw) != 1:
+                _error( f"{what} must be a single value, got {list(raw)!r}", also_exit=1 )
+            raw = raw[0]
+        if isinstance(raw, bool):
+            _error( f"{what} must be a number, got {raw!r}", also_exit=1 )
+        if isinstance(raw, int):
+            return int(raw)
+        if isinstance(raw, str):
+            text = raw.strip()
+            try:
+                return int(text, 0)
+            except ValueError:
+                pass
+            try:
+                import humanfriendly
+                return humanfriendly.parse_size( text, binary=True )
+            except Exception:
+                pass
+        _error( f"{what} is {raw!r}, which is not a number or a size", also_exit=1 )
+
+    @staticmethod
+    def _dts_cells( value, count, what ):
+        """Split an integer into ``count`` 32-bit cells, most significant first."""
+        if count < 1 or value < 0 or value >> (32 * count):
+            _error( f"{what} ({hex(value)}) does not fit in {count} cell(s)", also_exit=1 )
+        return [ (value >> (32 * (count - 1 - i))) & 0xffffffff for i in range(count) ]
+
+    def _dts_content_lift( self, lt ):
+        """Lift the "<<dts" node out of the tree and keep it as dts text.
+
+        The text is stored in the tree's metadata under DTS_CONTENT_KEY for
+        whoever compiles the system device tree to pick up. The node is
+        removed, so the tree that is returned holds only what is to be
+        joined as yaml.
+
+        Before it is written the content gets the mechanical expansions a
+        yaml input is allowed, and nothing that needs to know what a node
+        means:
+
+          - start + size become reg, using the #address-cells and
+            #size-cells the parent node states
+          - a size written for a person ("2GB") becomes a number
+          - "&label" becomes a reference dtc resolves
+
+        Anything that cannot be written faithfully as dts stops the run
+        with the node named. There are no defaults and nothing is guessed:
+        a number too large for a cell is an error, not something to
+        truncate.
+        """
+        wrappers = [ n for n in lt if n.name == DTS_DIRECTIVE ]
+        if not wrappers:
+            return
+
+        # to_tree() is shared with the json front end, which has no yaml_source
+        source = getattr( self, "yaml_source", None ) or \
+                 getattr( self, "json_source", None ) or "yaml input"
+        top = "/" + DTS_DIRECTIVE
+        for w in wrappers:
+            if w.abs_path != top:
+                _error( f"{source}: {DTS_DIRECTIVE} at {w.abs_path} is not at the top "
+                        f"level. It wraps device tree content for the whole input, "
+                        f"so it is a top-level node.", also_exit=1 )
+        wrapper = wrappers[0]
+
+        if wrapper.__props__:
+            _error( f"{source}: {DTS_DIRECTIVE} holds nodes, but has the properties "
+                    f"{sorted(wrapper.__props__)}. Put them in a node.", also_exit=1 )
+
+        # Conditions and overlays describe a tree that may or may not come to
+        # be, which dts has no way to say.
+        for cond, cond_nodes in lt._metadata.get('overlay_subtrees', {}).items():
+            for n in cond_nodes:
+                if n.abs_path == top or n.abs_path.startswith(top + "/"):
+                    _error( f"{source}: {n.abs_path} is conditional on '{cond}'. Content "
+                            f"under {DTS_DIRECTIVE} is compiled as dts, which cannot "
+                            f"carry a condition. Move it out of {DTS_DIRECTIVE}.",
+                            also_exit=1 )
+
+        content = [ n for n in lt if n.abs_path.startswith(top + "/") ]
+        for n in content:
+            if n.name == "lopper-overlays":
+                _error( f"{source}: {n.abs_path}: lopper-overlays cannot be under "
+                        f"{DTS_DIRECTIVE}, which is compiled as dts.", also_exit=1 )
+
+        references = {}
+        for n in content:
+            where = f"{source}: {n.abs_path[len(top):]}"
+
+            has_start = "start" in n.__props__
+            has_size = "size" in n.__props__
+            if has_start or has_size:
+                if not (has_start and has_size):
+                    _error( f"{where} has {'start' if has_start else 'size'} without "
+                            f"{'size' if has_start else 'start'}. Give both, or reg.",
+                            also_exit=1 )
+                if "reg" in n.__props__:
+                    _error( f"{where} has reg as well as start and size. Give one "
+                            f"or the other.", also_exit=1 )
+                parent = n.parent
+                cells = {}
+                for cell_prop in ( "#address-cells", "#size-cells" ):
+                    if parent is None or parent is wrapper or cell_prop not in parent.__props__:
+                        _error( f"{where} gives start and size, which need the parent "
+                                f"node to state {cell_prop} here. The system device tree "
+                                f"has not been read at this point, so it cannot be taken "
+                                f"from there. State it, or give reg.", also_exit=1 )
+                    cells[cell_prop] = self._dts_number(
+                        parent.__props__[cell_prop].value, f"{where}: parent {cell_prop}" )
+
+                start = self._dts_number( n.__props__["start"].value, f"{where}: start" )
+                size = self._dts_number( n.__props__["size"].value, f"{where}: size" )
+                reg = self._dts_cells( start, cells["#address-cells"], f"{where}: start" ) + \
+                      self._dts_cells( size, cells["#size-cells"], f"{where}: size" )
+                n.delete( "start" )
+                n.delete( "size" )
+                n["reg"] = reg
+
+            for name in list(n.__props__):
+                prop = n.__props__[name]
+                if prop.pclass == "json":
+                    continue
+                value = prop.value
+                values = list(value) if isinstance(value, (list, tuple)) else [ value ]
+
+                is_ref = [ isinstance(v, str) and bool(_DTS_REF_RE.match(v)) for v in values ]
+                if any(is_ref):
+                    cells = []
+                    for v, ref in zip(values, is_ref):
+                        if ref:
+                            cells.append( v )
+                        elif isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 0xffffffff:
+                            cells.append( hex(v) )
+                        else:
+                            _error( f"{where}: {name} mixes a label reference with "
+                                    f"{v!r}. A reference can sit beside numbers that "
+                                    f"fit a cell, and nothing else.", also_exit=1 )
+                    # print() would write "&label" as a string. Stand a marker in
+                    # for the value and put the reference in once it is text.
+                    marker = f"lopper-dts-ref-{len(references)}"
+                    references[marker] = "<" + " ".join(cells) + ">"
+                    n[name] = marker
+                    continue
+
+                for v in values:
+                    if isinstance(v, int) and not isinstance(v, bool) and not 0 <= v <= 0xffffffff:
+                        _error( f"{where}: {name} holds {hex(v) if v >= 0 else v}, which "
+                                f"does not fit a 32-bit cell. Write it as the cells it "
+                                f"occupies, e.g. [0x1, 0x0].", also_exit=1 )
+
+        import io
+        body = io.StringIO()
+        for child in list(wrapper.child_nodes.values()):
+            child.print( body )
+        text = body.getvalue()
+
+        for marker, reference in references.items():
+            quoted = f'"{marker}"'
+            if text.count( quoted ) != 1:
+                _error( f"{source}: could not write the label reference {reference} "
+                        f"under {DTS_DIRECTIVE} as dts", also_exit=1 )
+            text = text.replace( quoted, reference )
+
+        lt.delete( wrapper )
+        lt.sync()
+
+        lt._metadata[DTS_CONTENT_KEY] = "/ {\n" + text + "\n};\n"
 
     def to_json( self, outfile = None, verbose = 0 ):
         """ Export LopperJSON tree to a json output file

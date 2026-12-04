@@ -1178,7 +1178,10 @@ class LopperSDT:
                                     sdt_files.append( ifile )
                                 if re.search( r"compatible: .*subsystem", line ) or \
                                    re.search( r",domain-v1", line ) or \
-                                   re.search( r"lopper-overlays:", line ):
+                                   re.search( r"lopper-overlays:", line ) or \
+                                   re.search( r"""^["']?<<dts["']?\s*:""", line ):
+                                    # "<<dts:" wraps device tree content, so an
+                                    # input that has it is part of the tree
                                     sdt_files.append( ifile )
                                     found = True
 
@@ -1247,6 +1250,7 @@ class LopperSDT:
                             shutil.copyfileobj(fd, wfd)
 
                 # Handle yaml/json extended trees from all sdt_files
+                dts_content = []
                 for f in sdt_files:
                     if re.search( r".yaml$", f ):
                         # Note: if tree merging isn't sufficient for these, we could use
@@ -1255,6 +1259,13 @@ class LopperSDT:
                         yaml = LopperYAML( f, config=config )
                         yaml_tree = yaml.to_tree()
                         yaml_tree._type = "yaml"
+
+                        # Anything the input wrapped in "<<dts" has been lifted
+                        # out as dts text. It is compiled with the system device
+                        # tree, below, and is not part of the tree joined later.
+                        lifted = yaml_tree._metadata.pop( DTS_CONTENT_KEY, None )
+                        if lifted:
+                            dts_content.append( (f, lifted) )
 
                         # save the tree for future processing (and joining with the main
                         # system device tree). No code after this needs to be concerned that
@@ -1271,6 +1282,21 @@ class LopperSDT:
                         # this came from yaml.
                         sdt_extended_trees.append( json_tree )
 
+                # Device tree content lifted from the yaml inputs goes at the
+                # end of what dtc is given, after the system device tree and
+                # any dts inputs. dtc then sees its labels in the same compile
+                # as the references to them, and a node it shares with the
+                # tree is merged the way dts merges any repeated node.
+                if dts_content:
+                    with open( fpp.name, 'ab' ) as wfd:
+                        for source, text in dts_content:
+                            lopper.log._info( f"compiling {DTS_DIRECTIVE} content from "
+                                              f"{source} with the system device tree" )
+                            # No comment naming the source goes in with it:
+                            # enhanced processing carries comments through, and
+                            # a local path would end up in the output.
+                            wfd.write( b"\n" )
+                            wfd.write( text.encode() )
 
                 fp = fpp.name
             else:
@@ -1493,6 +1519,16 @@ class LopperSDT:
             yaml = LopperYAML( fp, config=config )
             lt = yaml.to_tree()
 
+            # "<<dts" content is compiled alongside a dts system device tree.
+            # With a yaml one nothing is compiled, so there is nowhere for it
+            # to go, and dropping it quietly would lose part of the input.
+            if lt._metadata.get( DTS_CONTENT_KEY ):
+                lopper.log._error( f"{self.dts}: {DTS_DIRECTIVE} content is compiled together "
+                                   f"with a dts system device tree, and the system device "
+                                   f"tree here is yaml. Describe those nodes as ordinary "
+                                   f"yaml nodes instead." )
+                sys.exit(1)
+
             self.dtb = None
             if self.use_libfdt:
                 self.FDT = Lopper.fdt()
@@ -1691,6 +1727,12 @@ class LopperSDT:
             elif re.search( r".yaml$", ifile ):
                 yaml = LopperYAML( ifile, config=config )
                 yaml_tree = yaml.to_tree()
+
+                # a lop is not part of the tree, so it has nothing to compile
+                # "<<dts" content with
+                if yaml_tree._metadata.get( DTS_CONTENT_KEY ):
+                    lopper.log._error( f"{ifile}: {DTS_DIRECTIVE} cannot be used in a lop file" )
+                    sys.exit(1)
 
                 lop = LopperFile( ifile )
                 lop.dts = ""

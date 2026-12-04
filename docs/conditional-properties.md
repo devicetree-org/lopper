@@ -411,3 +411,102 @@ Reserved for lopper's own use. `_label_translate()` writes one when reading a
 property; assists inject one when they rename a node and need the original
 name preserved. These are promoted, being unambiguously labels. Do not write
 them by hand -- use `<<label`.
+
+---
+
+## Device tree content in a YAML input: `<<dts`
+
+A YAML input is joined to the tree **after** the system device tree has been
+compiled. That order has a consequence: a label that only a YAML input defines
+does not exist while dtc is resolving the tree's own references. A reference
+written in the system device tree's dts to such a label cannot be resolved,
+whichever way round the inputs are given:
+
+```dts
+/* in the system device tree */
+zyxclmm_drm {
+    memory-region = <&cma_reserved>;   /* cma_reserved is not in the tree */
+};
+```
+
+```yaml
+# in a yaml input, joined after the tree is compiled: too late for dtc
+reserved-memory:
+  cma_reserved@800000000:
+    <<label: cma_reserved
+```
+
+YAML is not a second device tree source language, and lopper does not go back
+and repair the reference. What an input can do is say that part of it **is**
+device tree content. A top-level `<<dts` node wraps it:
+
+```yaml
+<<dts:
+  reserved-memory:
+    "#address-cells": 2
+    "#size-cells": 2
+    ranges: true
+    cma_reserved@800000000:
+      <<label: cma_reserved
+      compatible: shared-dma-pool
+      start: 0x800000000
+      size: 2GB
+
+domains:
+  APU_Linux:
+    compatible: openamp,domain-v1
+    reserved-memory:
+      - cma_reserved@800000000
+```
+
+Everything under `<<dts` is lifted out, written as dts and compiled together
+with the system device tree, as if it had been included from it. dtc sees the
+label in the same compile as the reference, and resolves it. The rest of the
+input -- `domains` above -- is joined as YAML in the usual way, and can refer
+to the nodes that were under `<<dts`.
+
+An input that holds `<<dts` is read as part of the tree whether or not it also
+describes a domain.
+
+### What is expanded
+
+The content is still written in YAML, so it gets the mechanical expansions
+YAML shorthand is for. Nothing that depends on what a node means is done at
+this point.
+
+| Written | Becomes |
+|---------|---------|
+| `start` and `size` | `reg`, split into the cells the parent's `#address-cells` and `#size-cells` state |
+| `size: 2GB` | a number (powers of 1024) |
+| `"&label"` | a reference, `<&label>`, that dtc resolves. It may name a node in the content or in the system device tree, and may sit beside numbers: `["&clk", 5]` |
+| `<<label: name` | the node's label, as everywhere else |
+
+### What is refused
+
+Content that cannot be written faithfully as dts stops the run, naming the
+node. Nothing is defaulted, guessed or truncated.
+
+- **`start` without `size`**, or the other way round, or either together with
+  `reg`.
+- **`start` and `size` under a parent that does not state its cells** inside
+  the content. The system device tree has not been read at this point, so the
+  counts cannot be taken from there. State them, or give `reg`.
+- **A number that does not fit a 32-bit cell.** dtc would truncate it. Write it
+  as the cells it occupies: `[0x8, 0x0]`.
+- **Conditions** (`node!linux`, `status!linux`) and `lopper-overlays`. They
+  describe a tree that may or may not come to be, which dts cannot say. Keep
+  them outside `<<dts`.
+- **`<<dts` anywhere but the top level**, or holding properties directly.
+- **`<<dts` in a lop file, or with a YAML system device tree.** There is no dts
+  being compiled for the content to go with.
+
+### How it merges
+
+A node under `<<dts` that the system device tree also defines is merged by dtc,
+the way dts merges any node that appears twice: the content comes last, so a
+property it gives replaces the tree's. That is dts behaviour and differs from
+how joined YAML is merged, which is one more reason to keep the wrapper to
+content that really is device tree source.
+
+A bare name in a phandle property (`interrupt-parent: gic`) is left as it is
+written. Inside `<<dts`, write the reference explicitly: `"&gic"`.
