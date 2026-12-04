@@ -1412,6 +1412,14 @@ class LopperSDT:
                 self._compile_overlay_subtrees(overlay_dts_files, include_paths)
 
             # join any extended trees to the one we just created
+            #
+            # A node in one of them can refer to another by label. Those
+            # references are resolved once every node of every extended
+            # tree is in place, not as each node arrives, so that neither
+            # the order of nodes within an input nor the order the inputs
+            # were given in decides whether a reference is found.
+            joined_tree = self.tree
+            joined_tree.label_refs_defer()
             for t in sdt_extended_trees:
                 for node in t['/'].children():
                     if node.abs_path != "/":
@@ -1447,6 +1455,8 @@ class LopperSDT:
                         if condition_name not in main_cond_nodes:
                             main_cond_nodes[condition_name] = []
                         main_cond_nodes[condition_name].extend(overlay_nodes)
+
+            joined_tree.label_refs_flush()
 
             fpp.close()
             self.tmpfiles.append( fpp.name )

@@ -3645,7 +3645,7 @@ class LopperNode(object):
         # If the source node came from YAML, resolve any phandle references
         # (e.g., "&label" strings) now that we have access to the full tree.
         if other_node._source == "yaml" and self.tree:
-            self._label_to_phandles()
+            self.tree.label_refs_resolve( self )
 
     def _label_to_phandles(self):
         """Resolve phandle references in this node's properties.
@@ -4354,6 +4354,9 @@ class LopperTree:
         }
 
         self.strict = True
+        # None: a node's label references are resolved as it is added.
+        # A list: they are being held, see label_refs_defer().
+        self._deferred_label_refs = None
         self.warnings = []
         self.warnings_issued = {}
         # Per-tree regex patterns whose matching nodes the invalid_phandle audit
@@ -6515,6 +6518,45 @@ class LopperTree:
         for k in [k for k, v in self.__lnodes__.items() if v is node]:
             del self.__lnodes__[k]
 
+    def label_refs_defer( self ):
+        """Hold the label references of nodes being added until told otherwise.
+
+        A node that came from YAML can refer to another node by label
+        ("&label"). That is resolved against the tree when the node is
+        added, which only works if the node it names is already there. When
+        several nodes are added as one unit -- a YAML input, or a set of
+        them -- their order must not matter: a node may name one that is
+        further down the same file, or in a file given later.
+
+        Between this call and label_refs_flush(), the nodes are collected
+        and nothing is resolved.
+        """
+        if self._deferred_label_refs is None:
+            self._deferred_label_refs = []
+
+    def label_refs_flush( self ):
+        """Resolve the label references held since label_refs_defer().
+
+        Every node added in between is now in the tree, so each reference
+        is looked up against all of them. One that still names nothing is
+        reported, as it would have been when the node was added.
+        """
+        held = self._deferred_label_refs
+        self._deferred_label_refs = None
+        seen = set()
+        for node in held or []:
+            if id(node) in seen or node.tree is not self:
+                continue
+            seen.add( id(node) )
+            node._label_to_phandles()
+
+    def label_refs_resolve( self, node ):
+        """Resolve a node's label references now, or hold them if deferring."""
+        if self._deferred_label_refs is not None:
+            self._deferred_label_refs.append( node )
+        else:
+            node._label_to_phandles()
+
     def add( self, node, dont_sync = False, merge = False ):
         """Add a node to a tree
 
@@ -6749,7 +6791,7 @@ class LopperTree:
 
             # If this is a new node from YAML, resolve phandle references
             if node._source == "yaml":
-                node._label_to_phandles()
+                self.label_refs_resolve( node )
 
             lopper.log._debug( f"node added: [{[node]}] {node.abs_path} ({node.label})" )
             if self.__dbg__ > 2:
