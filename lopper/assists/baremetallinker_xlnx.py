@@ -259,13 +259,23 @@ def get_section_placement(sdt, tgt_node, match_cpunode, machine, mem_ranges,
             break
 
     def region_for_node(node):
-        label = get_label(sdt, symbol_node, node)
+        label = None
+        if node.abs_path.startswith("/reserved-memory"):
+            value = node.propval("label", list)
+            if value and value != [""] and isinstance(value[0], str):
+                label = value[0]
         if not label:
-            return None
+            label = get_label(sdt, symbol_node, node)
+        if not label:
+            label = node.name.split("@", 1)[0]
         keys = [key for key, name in lable_names.items()
                 if name.startswith(f"{label}_")]
         if len(keys) != 1:
-            return None
+            try:
+                start, size = scan_reg_size(node, node["reg"].value, 0)
+            except Exception:
+                return None
+            return label, start, size
         start, size = mem_ranges[keys[0]]
         return lable_names[keys[0]], start, size
 
