@@ -14,6 +14,7 @@ import glob
 import yaml
 import common_utils as utils
 import baremetalconfig_xlnx as bm_config
+from xlnx_rpu_tcm import rpu_core_number, rpu_cpu_type
 
 from lopper.log import _init, _warning, _info, _error, _debug, _level, __logger__
 
@@ -362,6 +363,9 @@ def generate_hwtocmake_medata(sdt, node_list, src_path, repo_path_data, options,
 
             if match_cpunode.propval('reg') != ['']:
                 cpu_id = match_cpunode.propval('reg', list)[0]
+                if rpu_cpu_type(match_cpunode):
+                    # reg restarts at 0 in each RPU cluster
+                    cpu_id = rpu_core_number(match_cpunode.parent, match_cpunode)
                 fd.write(f'set(XPAR_CPU_ID "{cpu_id}")\n')
 
     if topology_data:
