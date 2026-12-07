@@ -453,6 +453,15 @@ def xlnx_generate_domain_dts(tgt_node, sdt, options):
     # Read before the walk: the prune deletes nodes as it goes, so the
     # references resolve against a tree that is still whole.
     linker_nodes = linker_referenced_nodes(sdt.tree)
+    # A glue wrapper such as "xlnx,versal2-mmi-dwc3" is not in the address-map
+    # itself, only its addressed child is.  Deleting the wrapper drops the
+    # mapped child with it, so keep every ancestor of a mapped node.
+    mapped_ancestor_paths = set()
+    for mapped_node in mapped_nodelist:
+        parent = mapped_node.parent
+        while parent is not None and parent.abs_path != '/':
+            mapped_ancestor_paths.add(parent.abs_path)
+            parent = parent.parent
     for node in root_sub_nodes:
         if linux_dt and node.name == "misc_props":
             sdt.tree.delete(node)
@@ -489,6 +498,8 @@ def xlnx_generate_domain_dts(tgt_node, sdt, options):
                     continue
                 elif (xlnx_openamp_keep_node(linux_dt, False, node, sdt.tree) or
                       _node_must_be_preserved(node, sdt.tree, linker_nodes)):
+                    continue
+                elif node.abs_path in mapped_ancestor_paths:
                     continue
                 # sdtgen can merge contiguous R5 TCM GLOBAL windows into one
                 # address-map entry (e.g. psv_r5_0_atcm_global size 0x40000), so
