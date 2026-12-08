@@ -131,6 +131,19 @@ properties:
       - xlnx,layer-max-width
       - xlnx,layer-primary
     type: object
+    properties:
+      xlnx,layer-id:
+        description: Layer index.
+        $ref: /schemas/types.yaml#/definitions/uint32
+      xlnx,layer-max-height:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      xlnx,layer-max-width:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      xlnx,layer-primary:
+        type: boolean
+      xlnx,vformat:
+        description: Memory/stream video format string of the primary layer.
+        $ref: /schemas/types.yaml#/definitions/string
     required:
       - xlnx,layer-max-height
       - xlnx,layer-max-width
