@@ -1,0 +1,260 @@
+"""
+Tests for --list-assists and --list-lops: what lopper can find, and what
+each item says about itself.
+
+The rules being held to: an entry comes from what a file declares, never
+from what it is called; nothing is required of an assist or a lop for it
+to be listed; and what is missing is left empty, not treated as an error.
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+import lopper
+from lopper import listing
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOPPER_DIR = os.path.dirname(lopper.__file__)
+
+ASSIST = '''\
+"""Does a thing to a tree.
+
+More detail that is not the summary.
+"""
+import re
+
+def usage():
+    print("Usage: thing [OPTION]")
+    print("  -x   do it harder")
+
+def is_compat(node, compat_string_to_test):
+    if re.search("vendor,thing-v1", compat_string_to_test):
+        return thing
+    if re.search("module,thing", compat_string_to_test):
+        return thing
+    return ""
+
+def thing(tgt_node, sdt, options):
+    return True
+'''
+
+BARE_ASSIST = '''\
+import re
+
+def is_compat(node, compat_string_to_test):
+    if re.search("module,bare", compat_string_to_test):
+        return run
+    return ""
+
+def run(tgt_node, sdt, options):
+    return True
+'''
+
+# shares the name, answers yes or no, and is not an assist
+LIBRARY = '''\
+def is_compat(node, compat_string):
+    if compat_string in node.type:
+        return True
+    return False
+'''
+
+
+def _write(directory, name, text):
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text(text)
+    return path
+
+
+def _by_name(entries):
+    return {e["name"]: e for e in entries}
+
+
+class TestAssists:
+    def test_entry_is_built_from_what_the_file_declares(self, tmp_path):
+        _write(tmp_path, "thing.py", ASSIST)
+        (entry,) = listing.list_assists([str(tmp_path)])
+
+        assert entry["name"] == "thing"
+        assert entry["ids"] == ["vendor,thing-v1", "module,thing"]
+        assert entry["description"] == "Does a thing to a tree."
+        assert entry["has_usage"] is True
+        assert entry["usage"] == "Usage: thing [OPTION]\n  -x   do it harder"
+        assert entry["error"] is None
+
+    def test_the_file_name_decides_nothing(self, tmp_path):
+        """Named for something else entirely, it is listed by what it declares."""
+        _write(tmp_path, "unrelated_name.py", ASSIST)
+        (entry,) = listing.list_assists([str(tmp_path)])
+
+        assert entry["name"] == "unrelated_name"
+        assert entry["ids"] == ["vendor,thing-v1", "module,thing"]
+
+    def test_nothing_is_required_of_an_assist(self, tmp_path):
+        """No docstring and no usage(): listed, with those fields empty."""
+        _write(tmp_path, "bare.py", BARE_ASSIST)
+        (entry,) = listing.list_assists([str(tmp_path)])
+
+        assert entry["ids"] == ["module,bare"]
+        assert entry["description"] == ""
+        assert entry["has_usage"] is False
+        assert entry["usage"] is None
+        assert entry["error"] is None
+
+    def test_a_helper_that_shares_the_name_is_not_an_assist(self, tmp_path):
+        _write(tmp_path, "helpers.py", LIBRARY)
+        _write(tmp_path, "plain.py", "def something():\n    pass\n")
+
+        assert listing.list_assists([str(tmp_path)]) == []
+
+    def test_ids_built_at_run_time_are_not_guessed(self, tmp_path):
+        _write(tmp_path, "dynamic.py",
+               "import re\nPREFIX = 'vendor'\n"
+               "def is_compat(node, c):\n"
+               "    if re.search(PREFIX + ',dyn', c):\n"
+               "        return run\n"
+               "    return ''\n"
+               "def run(t, s, o):\n    return True\n")
+        (entry,) = listing.list_assists([str(tmp_path)])
+
+        assert entry["name"] == "dynamic"
+        assert entry["ids"] == []
+
+    def test_an_assist_that_cannot_be_loaded_is_still_listed(self, tmp_path):
+        _write(tmp_path, "needs.py",
+               "import a_module_that_is_not_installed_anywhere\n" + ASSIST)
+        (entry,) = listing.list_assists([str(tmp_path)])
+
+        assert entry["ids"] == ["vendor,thing-v1", "module,thing"]
+        assert entry["usage"] is None
+        assert "could not be loaded" in entry["error"]
+        assert "a_module_that_is_not_installed_anywhere" in entry["error"]
+
+    def test_an_outside_assist_can_use_lopper_libraries_by_bare_name(self, tmp_path):
+        """Loaded with the same search path lopper gives an assist it runs.
+
+        Assists import lopper's libraries without a package prefix, which
+        works because lopper adds its own directories before loading one.
+        An assist kept elsewhere has to load here on the same terms.
+        """
+        _write(tmp_path, "outside.py", "import common_utils\n" + ASSIST)
+        (entry,) = listing.list_assists([str(tmp_path)])
+
+        assert entry["error"] is None
+        assert entry["usage"].startswith("Usage: thing [OPTION]")
+
+    def test_listing_leaves_the_calling_process_alone(self, tmp_path):
+        """Loading an assist runs it, so it is not done in this process.
+
+        Assists change the module search path and register loggers as they
+        are imported. A process that asked for a listing must come out of
+        it as it went in.
+        """
+        import logging
+        _write(tmp_path, "thing.py",
+               "import logging, sys\n"
+               "logging.getLogger('listing-test-logger').propagate = False\n"
+               "sys.path.append('/listing-test-path')\n" + ASSIST)
+        path_before = list(sys.path)
+        modules_before = set(sys.modules)
+
+        (entry,) = listing.list_assists([str(tmp_path)])
+
+        assert entry["usage"].startswith("Usage: thing [OPTION]")
+        assert sys.path == path_before
+        assert set(sys.modules) == modules_before
+        assert "listing-test-logger" not in logging.root.manager.loggerDict
+
+    def test_an_assist_that_ends_the_loader_does_not_end_the_listing(self, tmp_path):
+        _write(tmp_path, "a_fine.py", ASSIST)
+        _write(tmp_path, "b_dies.py", "import os\nos._exit(3)\n" + ASSIST)
+        _write(tmp_path, "c_after.py", ASSIST)
+
+        entries = _by_name(listing.list_assists([str(tmp_path)]))
+
+        assert sorted(entries) == ["a_fine", "b_dies", "c_after"]
+        assert all(e["ids"] == ["vendor,thing-v1", "module,thing"] for e in entries.values())
+        assert entries["a_fine"]["usage"].startswith("Usage: thing [OPTION]")
+        assert entries["a_fine"]["error"] is None
+        assert "the loader exited (3)" in entries["b_dies"]["error"]
+        assert "the loader exited (3)" in entries["c_after"]["error"]
+
+    def test_a_usage_that_exits_still_gives_its_text(self, tmp_path):
+        _write(tmp_path, "exits.py",
+               ASSIST.replace('print("  -x   do it harder")',
+                              'print("  -x   do it harder")\n    import sys\n    sys.exit(1)'))
+        (entry,) = listing.list_assists([str(tmp_path)])
+
+        assert entry["usage"].startswith("Usage: thing [OPTION]")
+        assert entry["error"] is None
+
+    def test_a_file_that_does_not_parse_is_listed_with_the_reason(self, tmp_path):
+        _write(tmp_path, "broken.py", "def is_compat(node, c):\n    return (\n")
+        (entry,) = listing.list_assists([str(tmp_path)])
+
+        assert entry["name"] == "broken"
+        assert "could not be read" in entry["error"]
+
+    def test_nothing_is_run_when_loading_is_turned_off(self, tmp_path):
+        marker = tmp_path / "was-run"
+        _write(tmp_path, "thing.py",
+               f"open({str(marker)!r}, 'w').close()\n" + ASSIST)
+        (entry,) = listing.list_assists([str(tmp_path)], load=False)
+
+        assert not marker.exists()
+        assert entry["ids"] == ["vendor,thing-v1", "module,thing"]
+        assert entry["has_usage"] is True
+        assert entry["usage"] is None
+
+    def test_an_assist_without_usage_is_never_loaded(self, tmp_path):
+        marker = tmp_path / "was-run"
+        _write(tmp_path, "bare.py",
+               f"open({str(marker)!r}, 'w').close()\n" + BARE_ASSIST)
+        listing.list_assists([str(tmp_path)])
+
+        assert not marker.exists()
+
+    def test_first_directory_wins_as_it_does_when_lopper_runs_one(self, tmp_path):
+        _write(tmp_path / "first", "thing.py", ASSIST.replace("vendor,thing-v1", "vendor,first"))
+        _write(tmp_path / "second", "thing.py", ASSIST.replace("vendor,thing-v1", "vendor,second"))
+        _write(tmp_path / "second", "bare.py", BARE_ASSIST)
+
+        entries = _by_name(listing.list_assists(
+            [str(tmp_path / "first"), str(tmp_path / "second")]))
+
+        assert sorted(entries) == ["bare", "thing"]
+        assert entries["thing"]["ids"][0] == "vendor,first"
+
+    def test_missing_directories_are_ignored(self, tmp_path):
+        _write(tmp_path, "bare.py", BARE_ASSIST)
+        entries = listing.list_assists([str(tmp_path / "nope"), "", str(tmp_path)])
+
+        assert [e["name"] for e in entries] == ["bare"]
+
+
+class TestShippedAssists:
+    @pytest.fixture(scope="class")
+    def shipped(self):
+        return _by_name(listing.list_assists(
+            [LOPPER_DIR, os.path.join(LOPPER_DIR, "assists")]))
+
+    def test_the_library_is_not_listed(self, shipped):
+        assert "lopper_lib" not in shipped
+        assert "common_utils" not in shipped
+
+    def test_semantic_and_module_ids(self, shipped):
+        assert shipped["domain_access"]["ids"] == [
+            "access-domain,domain-v1", "module,.*domain_access"]
+        assert shipped["grep"]["ids"] == ["module,grep"]
+
+    def test_every_shipped_assist_declares_its_ids_as_literals(self, shipped):
+        assert [n for n, e in shipped.items() if not e["ids"]] == []
+
+    def test_usage_is_captured_where_there_is_one(self, shipped):
+        entry = shipped["sdt_devices"]
+        assert entry["usage"].startswith("Usage: sdt_devices")
+        assert entry["description"]
