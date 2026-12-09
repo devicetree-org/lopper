@@ -332,6 +332,72 @@ lopper -A my-project/assists -i my-project/lops/lop-load-my-assists.dts \
 - `openamp_xlnx.py` - Vendor: OpenAMP with Xilinx-specific remoteproc handling
 - `lop-versal-vck190-pcie.dts` - Platform: fixups for specific board
 
+#### Seeing What Is Available
+
+Lopper can list the assists and lops it would find, without a system device
+tree:
+
+```bash
+lopper --list-assists
+lopper --list-lops
+lopper -A my-project/assists -I my-project/lops --list-assists --list-lops
+lopper --list-assists --list-lops --list-format json
+```
+
+It looks in the directories given with `-A`, `-I` and `LOPPER_INPUT_DIRS`, then
+in lopper's own, so assists and lops kept outside lopper are listed alongside
+the shipped ones. Where two directories hold an assist of the same name, the
+first is the one listed, as it is the one that would run.
+
+```
+assists (36):
+
+  domain_access
+      answers: access-domain,domain-v1, module,.*domain_access
+      usage: Usage: domain_access [OPTION]
+
+  sdt_devices
+      answers: sdt-devices,sdt-devices-v1, module,sdt_devices
+      Generate YAML domain with all devices from System Device Tree.
+      usage: Usage: sdt_devices [OPTION]
+
+lops (41):
+
+  lop-a72-imux.dts
+      operations: assist-v1, code-v1, modify, select-v1
+      Adjusts A72 interrupt mux topology, updates symbol/label references, and
+      remaps users from imux to gic where required.
+```
+
+Nothing is registered anywhere and nothing is required of an assist or a lop
+for it to appear. Each entry is built from what the file already says:
+
+| Shown | Comes from |
+|-------|-----------|
+| `answers` | the ids the assist names in `is_compat()` |
+| the summary line of an assist | the first line of its module docstring |
+| `usage` | what its `usage()` prints (the first line in the text listing, all of it in JSON) |
+| `operations` | the lop compatibles in the file: `modify`, `assist-v1`, `output` ... |
+| the description of a lop | the `Description:` block in its header comment |
+
+A file is listed for what it declares, not for what it is called. A lop is a lop
+because its content carries the lop compatible, whether it is `.dts` or `.yaml`.
+An assist is listed under the ids it answers; its file name is shown only
+because that is what `-- <name>` asks for.
+
+So the way to make an assist or a lop show up well is to describe it in the
+file: a one-line module docstring and a `usage()` for an assist, a
+`Description:` in the header comment for a lop. An entry that has neither is
+still listed, with those lines left out.
+
+Two things to know:
+
+- An id that an assist builds at run time, instead of writing it out, cannot be
+  read from the file and is shown as `(none declared as literals)`.
+- An assist that has a `usage()` is loaded to capture its text. If it cannot be
+  loaded where the listing is run -- a dependency that is not installed, say --
+  it is still listed, with the reason.
+
 ## Writing Assist Modules
 
 Assists are Python modules that perform complex tree transformations.
