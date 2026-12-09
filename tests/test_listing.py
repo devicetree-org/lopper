@@ -258,3 +258,85 @@ class TestShippedAssists:
         entry = shipped["sdt_devices"]
         assert entry["usage"].startswith("Usage: sdt_devices")
         assert entry["description"]
+
+
+LOP_DTS = """\
+/*
+ * Copyright (c) 2026 Somebody.
+ *
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * @brief lop behavior summary
+ *
+ * Description:
+ * - Renames the widget node and
+ *   points its users at the new one.
+ *
+ * Key Operations:
+ * - modify, select-v1
+ */
+
+/dts-v1/;
+
+/ {
+        compatible = "system-device-tree-v1,lop";
+        lops {
+                compatible = "system-device-tree-v1,lop";
+                lop_0 {
+                        compatible = "system-device-tree-v1,lop,select-v1";
+                };
+                lop_1 {
+                        compatible = "system-device-tree-v1,lop,modify";
+                };
+                lop_2 {
+                        compatible = "system-device-tree-v1,lop,modify";
+                };
+        };
+};
+"""
+
+LOP_YAML = """\
+# Description: Sets the model from yaml.
+compatible: [ "system-device-tree-v1,lop" ]
+lops:
+  lop_0:
+    compatible: [ "system-device-tree-v1,lop,modify" ]
+"""
+
+
+class TestLops:
+    def test_entry_is_built_from_the_content(self, tmp_path):
+        _write(tmp_path, "rename-widget.dts", LOP_DTS)
+        (entry,) = listing.list_lops([str(tmp_path)])
+
+        assert entry["name"] == "rename-widget.dts"
+        assert entry["operations"] == ["modify", "select-v1"]
+        assert entry["description"] == \
+            "Renames the widget node and points its users at the new one."
+
+    def test_a_lop_is_a_lop_by_content_whatever_its_format(self, tmp_path):
+        _write(tmp_path, "anything.yaml", LOP_YAML)
+        _write(tmp_path, "board.dts", "/dts-v1/;\n/ { model = \"a board\"; };\n")
+        _write(tmp_path, "notes.yaml", "domains:\n  d:\n    compatible: openamp,domain-v1\n")
+
+        (entry,) = listing.list_lops([str(tmp_path)])
+
+        assert entry["name"] == "anything.yaml"
+        assert entry["operations"] == ["modify"]
+        assert entry["description"] == "Sets the model from yaml."
+
+    def test_nothing_is_required_of_a_lop(self, tmp_path):
+        _write(tmp_path, "plain.dts",
+               '/dts-v1/;\n/ { compatible = "system-device-tree-v1,lop"; };\n')
+        (entry,) = listing.list_lops([str(tmp_path)])
+
+        assert entry["operations"] == []
+        assert entry["description"] == ""
+
+    def test_shipped_lops(self):
+        entries = _by_name(listing.list_lops([os.path.join(LOPPER_DIR, "lops")]))
+
+        assert "README" not in entries
+        assert "%.yaml.lop" in entries
+        assert "assist-v1" in entries["lop-a72-imux.dts"]["operations"]
+        assert entries["lop-a72-imux.dts"]["description"].startswith("Adjusts A72")

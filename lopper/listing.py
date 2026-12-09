@@ -32,6 +32,10 @@ import re
 import subprocess
 import sys
 
+LOP_COMPATIBLE = "system-device-tree-v1,lop"
+
+_LOP_EXTENSIONS = ( ".dts", ".dtsi", ".lop", ".yaml", ".json" )
+_LOP_KIND_RE = re.compile( re.escape(LOP_COMPATIBLE) + r",([a-zA-Z0-9][a-zA-Z0-9_\-]*)" )
 _MATCH_FUNCTIONS = ( "search", "match", "fullmatch" )
 
 
@@ -257,5 +261,81 @@ def list_assists( directories, load = True ):
                 entry["usage"], error = texts[entry["path"]]
                 if error:
                     entry["error"] = "could not be loaded: " + error
+
+    return sorted( entries, key = lambda e: e["name"] )
+
+
+def _lop_description( text ):
+    """The Description a lop gives itself in its header comment, or "".
+
+    Reads the block that starts at a "Description:" line and runs to the
+    next blank line, the next "Heading:" line or the end of the comment,
+    with comment markers and list dashes removed. Only comment lines are
+    read: a description is something said about the lop, not part of it.
+    """
+    lines = []
+    collecting = False
+    for raw in text.splitlines()[:80]:
+        if not re.match( r"^\s*(/\*|\*|//|#)", raw ):
+            if collecting:
+                break
+            continue
+        line = re.sub( r"^\s*(/\*+|\*+/|\*|//|#)\s?", "", raw ).rstrip()
+        line = re.sub( r"\s*\*+/\s*$", "", line )
+        if not collecting:
+            m = re.match( r"\s*Description:\s*(.*)$", line )
+            if m:
+                collecting = True
+                if m.group(1).strip():
+                    lines.append( m.group(1).strip() )
+            continue
+        if not line.strip() or re.match( r"\s*[A-Z][A-Za-z ]*:\s*$", line ):
+            break
+        lines.append( re.sub( r"^\s*-\s+", "", line ).strip() )
+    return " ".join( lines )
+
+
+def list_lops( directories ):
+    """Return an entry for each lop file found in ``directories``.
+
+    A file is a lop because its content carries the lop compatible, which
+    is how lopper itself decides. Its extension only limits which files
+    are opened.
+
+    Args:
+       directories (list of strings): directories to look in. Not recursive.
+
+    Returns:
+       list of dict, sorted by name. Each has:
+          name         the file name
+          path         where it was found
+          operations   the lop operations it holds, e.g. "modify", "assist-v1"
+          description  the Description from its header comment, or ""
+    """
+    entries = []
+    found = set()
+    for d in _unique_dirs( directories ):
+        for filename in sorted( os.listdir(d) ):
+            if not filename.endswith( _LOP_EXTENSIONS ) or filename in found:
+                continue
+            path = os.path.join( d, filename )
+            if not os.path.isfile( path ):
+                continue
+            try:
+                with open( path, encoding="utf-8", errors="replace" ) as f:
+                    text = f.read()
+            except OSError:
+                continue
+            if LOP_COMPATIBLE not in text:
+                continue
+
+            found.add( filename )
+            operations = []
+            for kind in _LOP_KIND_RE.findall( text ):
+                if kind not in operations:
+                    operations.append( kind )
+            entries.append( { "name": filename, "path": path,
+                              "operations": sorted(operations),
+                              "description": _lop_description(text) } )
 
     return sorted( entries, key = lambda e: e["name"] )
