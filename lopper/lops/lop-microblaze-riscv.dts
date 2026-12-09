@@ -127,15 +127,39 @@
                                    bsp_archflags = []
                                    cflags_data = {}
 
+                                   tunes = {}
                                    for property in proplist:
                                        try:
-                                           archflags.append(n[property].tunes)
-                                           bsp_archflags.append(n[property].tunes)
+                                           tunes[property] = n[property].tunes
                                        except:
                                            continue
 
+                                   # Keep A in linkflags only for cores that have an A library set (rv*imac*, rv*imafc*,
+                                   # rv64imafdcb_zicbom); for any other core with A, drop it so GCC selects the non-A library.
+                                   # cflags always keeps A. If the toolchain adds an A library set, extend link_has_atomic.
+                                   has_b = (n['xlnx,use-bitman-a'].value[0] == 1 and n['xlnx,use-bitman-b'].value[0] == 1 and
+                                            n['xlnx,use-bitman-s'].value[0] == 1)
+                                   has_zicbom = n['xlnx,use-dcache'].value[0] == 1 or n['xlnx,use-icache'].value[0] == 1
+                                   rv64_fd_b_zicbom = n['xlnx,data-size'].value[0] == 64 and has_b and has_zicbom
+                                   link_has_atomic = ('xlnx,use-atomic' in tunes and
+                                                      'xlnx,use-muldiv' in tunes and
+                                                      tunes.get('xlnx,use-compression') == 'c' and
+                                                      (tunes.get('xlnx,use-fpu') != 'fd' or rv64_fd_b_zicbom) and
+                                                      not is_embedded)
+                                   if 'xlnx,use-atomic' in tunes and not link_has_atomic:
+                                       print('NOTE: {}: dropping A from the linker -march so GCC selects a non-A multilib; '
+                                             'the compiler -march keeps A.'.format(n.abs_path))
 
-                                   if n['xlnx,use-bitman-a'].value[0] == 1 and n['xlnx,use-bitman-b'].value[0] == 1 and n['xlnx,use-bitman-s'].value[0] == 1:
+                                   for property in proplist:
+                                       if property not in tunes:
+                                           continue
+                                       archflags.append(tunes[property])
+                                       if property == 'xlnx,use-atomic' and not link_has_atomic:
+                                           continue
+                                       bsp_archflags.append(tunes[property])
+
+
+                                   if has_b:
                                        archflags.append('b')
                                        archflags.append('_zicsr_zifencei')
                                        bsp_archflags.append('b')
@@ -161,7 +185,7 @@
                                        archflags.append('_zbc')
                                        bsp_archflags.append('_zbc')
 
-                                   if n['xlnx,use-dcache'].value[0] == 1 or n['xlnx,use-icache'].value[0] == 1:
+                                   if has_zicbom:
                                        archflags.append('_zicbom')
                                        bsp_archflags.append('_zicbom')
 
