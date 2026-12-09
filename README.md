@@ -151,6 +151,11 @@ Usage: lopper [OPTION] <system device tree> [<output file>]...
     , --cfgval        specify a configuration value to use (in configparser section format). Can be specified multiple times.
                       values are readable by code lops via "config", allowing a lop to be parameterized per invocation
     , --schema        one of: "path to a dts schema", "learn" or "none"
+    , --list-assists  list the assists lopper can find, with the ids each answers and
+                      what it says about itself, then exit. No system device tree is needed
+    , --list-lops     list the lop files lopper can find, with the operations each holds
+                      and its description, then exit. May be given with --list-assists
+    , --list-format   "text" (default) or "json", for --list-assists and --list-lops
   -h, --help          display this help and exit
   -O, --outdir        directory to use for output files
     , --server        after processing, start a server for ReST API calls

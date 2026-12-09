@@ -339,3 +339,56 @@ def list_lops( directories ):
                               "description": _lop_description(text) } )
 
     return sorted( entries, key = lambda e: e["name"] )
+
+
+def _wrap( text, indent, width = 78 ):
+    words, lines, current = text.split(), [], ""
+    for word in words:
+        if current and len(current) + 1 + len(word) > width - indent:
+            lines.append( current )
+            current = word
+        else:
+            current = f"{current} {word}".strip()
+    if current:
+        lines.append( current )
+    return ("\n" + " " * indent).join( lines )
+
+
+def format_text( assists = None, lops = None ):
+    """Render listings for a person to read."""
+    out = []
+    if assists is not None:
+        out.append( f"assists ({len(assists)}):" )
+        for e in assists:
+            out.append( "" )
+            out.append( f"  {e['name']}" )
+            ids = ", ".join( e["ids"] ) if e["ids"] else "(none declared as literals)"
+            out.append( f"      answers: {_wrap(ids, 15)}" )
+            if e["description"]:
+                out.append( f"      {_wrap(e['description'], 6)}" )
+            if e["error"]:
+                out.append( f"      {_wrap(e['error'], 6)}" )
+            elif e["has_usage"]:
+                out.append( f"      usage: {_first_line(e['usage']) or 'yes'}" )
+    if lops is not None:
+        if out:
+            out.append( "" )
+        out.append( f"lops ({len(lops)}):" )
+        for e in lops:
+            out.append( "" )
+            out.append( f"  {e['name']}" )
+            if e["operations"]:
+                out.append( f"      operations: {_wrap(', '.join(e['operations']), 18)}" )
+            if e["description"]:
+                out.append( f"      {_wrap(e['description'], 6)}" )
+    return "\n".join( out ) + "\n"
+
+
+def format_json( assists = None, lops = None ):
+    """Render listings for a tool to read."""
+    data = {}
+    if assists is not None:
+        data["assists"] = assists
+    if lops is not None:
+        data["lops"] = lops
+    return json.dumps( data, indent = 2 ) + "\n"

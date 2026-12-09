@@ -123,6 +123,7 @@ class TestAssists:
 
         assert entry["name"] == "dynamic"
         assert entry["ids"] == []
+        assert "(none declared as literals)" in listing.format_text([entry])
 
     def test_an_assist_that_cannot_be_loaded_is_still_listed(self, tmp_path):
         _write(tmp_path, "needs.py",
@@ -340,3 +341,62 @@ class TestLops:
         assert "%.yaml.lop" in entries
         assert "assist-v1" in entries["lop-a72-imux.dts"]["operations"]
         assert entries["lop-a72-imux.dts"]["description"].startswith("Adjusts A72")
+
+
+def _lopper(*args, env=None):
+    run_env = dict(os.environ)
+    run_env.pop("LOPPER_INPUT_DIRS", None)
+    run_env.update(env or {})
+    return subprocess.run([sys.executable, os.path.join(REPO, "lopper.py"), *args],
+                          capture_output=True, text=True, cwd=REPO, env=run_env)
+
+
+class TestCommandLine:
+    def test_no_system_device_tree_is_needed(self):
+        result = _lopper("--list-assists")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.startswith("assists (")
+        assert "\n  domain_access\n" in result.stdout
+        assert "answers: access-domain,domain-v1, module,.*domain_access" in result.stdout
+        assert "lopper_lib" not in result.stdout
+
+    def test_lops(self):
+        result = _lopper("--list-lops")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.startswith("lops (")
+        assert "lop-a72-imux.dts" in result.stdout
+        assert "assists (" not in result.stdout
+
+    def test_both_as_json(self):
+        result = _lopper("--list-assists", "--list-lops", "--list-format", "json")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        data = json.loads(result.stdout)
+        assert set(data) == {"assists", "lops"}
+        assert {"name", "path", "ids", "description", "has_usage", "usage",
+                "error"} == set(data["assists"][0])
+        assert {"name", "path", "operations", "description"} == set(data["lops"][0])
+
+    def test_json_holds_only_what_was_asked_for(self):
+        data = json.loads(_lopper("--list-lops", "--list-format=json").stdout)
+        assert set(data) == {"lops"}
+
+    def test_assists_and_lops_outside_lopper_are_found(self, tmp_path):
+        _write(tmp_path / "mine", "thing.py", ASSIST)
+        _write(tmp_path / "mine", "rename-widget.dts", LOP_DTS)
+
+        for args, env in ((("-A", str(tmp_path / "mine")), None),
+                          (("-I", str(tmp_path / "mine")), None),
+                          ((), {"LOPPER_INPUT_DIRS": str(tmp_path / "mine")})):
+            data = json.loads(_lopper(*args, "--list-assists", "--list-lops",
+                                      "--list-format", "json", env=env).stdout)
+            assert "thing" in _by_name(data["assists"]), args
+            assert "rename-widget.dts" in _by_name(data["lops"]), args
+
+    def test_unknown_format_is_refused(self):
+        result = _lopper("--list-assists", "--list-format", "xml")
+
+        assert result.returncode != 0
+        assert '"text" or "json"' in result.stdout + result.stderr

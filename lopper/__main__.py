@@ -21,6 +21,7 @@ from lopper.log import _warning, _info, _error, _debug
 import logging
 from lopper import lopper_directory
 from lopper.datapath import add_data_root
+from lopper import listing
 
 global device_tree
 device_tree = None
@@ -196,6 +197,12 @@ def usage():
     print('                          can also be set by environment variable LOPPER_SCHEMA')
     print('                          (whitespace separated); --schema on the command line is')
     print('                          applied after it, and "none"/"learn" there ignore it')
+    print('    , --list-assists  list the assists lopper can find, with the ids each answers and')
+    print('                      what it says about itself, then exit. No system device tree is needed')
+    print('    , --list-lops     list the lop files lopper can find, with the operations each holds')
+    print('                      and its description, then exit. May be given with --list-assists')
+    print('                      both look in the directories given by -A and -I, and in lopper\'s own')
+    print('    , --list-format   "text" (default) or "json", for --list-assists and --list-lops')
     print('  -h, --help          display this help and exit')
     print('  -O, --outdir        directory to use for output files')
     print('    , --server        after processing, start a server for ReST API calls')
@@ -238,6 +245,8 @@ def main():
     cpumap_file = None
     cpumap_expand = False
     overlay_emit = set()
+    list_what = []
+    list_format = "text"
 
     try:
         opts, args = getopt.getopt(sys.argv[1:], "I:W:A:t:dfvdhi:o:a:SO:D:x:",
@@ -248,7 +257,8 @@ def main():
                                      "no-libfdt", "overlay", "cfgfile=", "cfgval=", "input-dirs=",
                                      "memmap=", "cpumap=", "cpumap-expand", "drc=", "data-dir=",
                                      "emit-overlay-sidecar", "emit-overlay-dtso",
-                                     "emit-embedded-overlays"] )
+                                     "emit-embedded-overlays",
+                                     "list-assists", "list-lops", "list-format="] )
     except getopt.GetoptError as err:
         _error(f"{err}")
         usage()
@@ -347,8 +357,34 @@ def main():
         elif o in ('--version'):
             print( f"{LOPPER_VERSION}" )
             sys.exit(0)
+        elif o in ('--list-assists',):
+            list_what.append( "assists" )
+        elif o in ('--list-lops',):
+            list_what.append( "lops" )
+        elif o in ('--list-format',):
+            if a not in ( "text", "json" ):
+                _error( f"--list-format is \"text\" or \"json\", not \"{a}\"", also_exit=1 )
+            list_format = a
         else:
             assert False, "unhandled option"
+
+    # Listing what lopper can find needs no system device tree, so it is
+    # answered here, before one is asked for. The directories are the ones
+    # an assist or a lop would be looked for in during a run: what was given
+    # with -A and -I and in the environment first, then lopper's own.
+    if list_what:
+        user_dirs = load_paths + input_dirs + \
+                    (os.environ.get('LOPPER_INPUT_DIRS') or "").split(":")
+        assists = lops = None
+        if "assists" in list_what:
+            assists = listing.list_assists(
+                user_dirs + [ lopper_directory, os.path.join(lopper_directory, "assists") ] )
+        if "lops" in list_what:
+            lops = listing.list_lops(
+                user_dirs + [ lopper_directory, os.path.join(lopper_directory, "lops") ] )
+        render = listing.format_json if list_format == "json" else listing.format_text
+        sys.stdout.write( render( assists, lops ) )
+        sys.exit(0)
 
 
     # We split the options into two groups:
