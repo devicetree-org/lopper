@@ -666,6 +666,7 @@ class lopper_base:
                     "next-level-cache" : [ 'phandle' ],
                     "interrupt-affinity" : [ 'phandle' ],
                     "fpga-mgr" : [ 'phandle' ],
+                    "rproc" : [ 'phandle' ],
                     "memory-region" : [ 'phandle' ],
                     "mboxes" : [ 'phandle:#mbox-cells' ],
                     "dmas" : [ 'phandle:#dma-cells' ],
