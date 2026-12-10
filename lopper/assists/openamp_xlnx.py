@@ -1670,6 +1670,9 @@ def xlnx_remoteproc_v2_add_core(tree, openamp_channel_info, power_domains, core_
     for key in core_node_props:
         core_node + LopperProp(name=key, value = core_node_props[key])
 
+    core_label = openamp_channel_info.get("core_label")
+    if core_label:
+        core_node.label_set(core_label)
     tree.add(core_node)
 
     return core_node
@@ -1740,6 +1743,18 @@ def xlnx_remoteproc_v2_construct_cluster(tree, openamp_channel_info, channel_elf
     if not platform_validate(platform):
         return False
     family = RPU_FAMILIES[platform]
+    core_label = openamp_channel_info.get("core_label")
+    if core_label is None and family.cpu_type == "cortexr52":
+        core_label = f"r52_{int(rpu_core)}"
+    if core_label:
+        matches = tree.lnodes(core_label)
+        if matches:
+            _error(f"openamp_xlnx: {remote_node.abs_path}: core label "
+                   f"{core_label!r} is already used by {matches[0].abs_path}; "
+                   "choose a unique core-label")
+            return False
+        openamp_channel_info["core_label"] = core_label
+
     local_origins = TCM_LOCAL_ORIGINS[family.cpu_type]
     sdt_tcm_view = xlnx_rpu_sdt_tcm_view(remote_node)
     r5_lockstep = lockstep and family.cpu_type == "cortexr5"
@@ -2311,15 +2326,36 @@ def xlnx_remoteproc_parse(tree, remoteproc_relation_node, carveout_validation_ar
             channel_to_core_dict[remote_node.name] = core_node
             continue
 
-        # validate later
-        carveout_validation_arr.extend(channel_elfload_nodes)
-
         if not xlnx_remoteproc_rpu_parse(tree, node, openamp_channel_info, channel_elfload_nodes, verbose):
             return False
 
+        if node.props("core-label"):
+            labels = node.propval("core-label", list)
+            if (len(labels) != 1 or not isinstance(labels[0], str)
+                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", labels[0])):
+                _error(f"openamp_xlnx: {node.abs_path}: core-label must "
+                       "be a single valid device tree label")
+                return False
+            openamp_channel_info["core_label"] = labels[0]
+
+        mailbox = None
+        if node.props("mailbox"):
+            names = node.propval("mailbox", list)
+            if len(names) != 1 or not isinstance(names[0], str) or not names[0]:
+                _error(f"openamp_xlnx: {node.abs_path}: mailbox must name one node")
+                return False
+            matches = tree.lnodes(names[0])
+            # YAML can leave a memory-region-only stub on designs without ISP.
+            mailbox = next((target for target in matches
+                            if target.props("compatible") and target.props("mboxes")), None)
+
+        carveout_validation_arr.extend(channel_elfload_nodes)
         core_node = xlnx_remoteproc_v2_construct_cluster(tree, openamp_channel_info, channel_elfload_nodes, verbose = 0)
         if not core_node:
             return False
+
+        if mailbox is not None:
+            mailbox["rproc"] = LopperProp(name="rproc", value=[core_node.phandle_or_create()])
 
         channel_to_core_dict[remote_node.name] = core_node # save core node for later use by rpmsg processing
 
