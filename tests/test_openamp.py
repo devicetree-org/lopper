@@ -632,7 +632,7 @@ def test_remoteproc_v2_reports_invalid_tcm_mapping(
         lambda tree, verbose=0: openamp_xlnx.SOC_TYPE.VERSAL2)
 
     result = openamp_xlnx.xlnx_remoteproc_v2_construct_cluster(
-        object(), channel_info, [tcm])
+        LopperTree(), channel_info, [tcm])
 
     assert result is False
     assert expected_error in caplog.text
