@@ -3,9 +3,14 @@
 # Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
+import shutil
+import subprocess
+
 import pytest
 
-from lopper.assists.zephyr_memory import LayoutError
+from lopper.assists.openamp_xlnx import xlnx_order_attach_carveout
+from lopper.assists.openamp_zephyr_resource import render_resource_table
+from lopper.assists.zephyr_memory import LayoutError, Section
 from lopper.assists.yaml_to_dts_expansion import zephyr_linker_expand
 from lopper.tree import LopperNode, LopperProp, LopperTree
 
@@ -77,3 +82,54 @@ def test_zephyr_linker_expansion_rejects_unknown_sections():
 
     with pytest.raises(LayoutError, match="unsupported linker section"):
         zephyr_linker_expand(tree, domain)
+
+
+def test_attach_carveout_uses_expanded_resource_table_reference():
+    tree, domain, _, _, ddr = _linker_tree()
+    sections = tree[f"{domain.abs_path}/linker/sections"]
+    _node(tree, f"{sections.abs_path}/resource_table", {"region": ["ddrboot"]})
+    assert zephyr_linker_expand(tree, domain)
+    trace = _node(tree, "/reserved-memory/trace@9800000")
+    trace.phandle_or_create()
+    core = _node(tree, "/axi/remoteproc", {
+        "memory-region": [trace.phandle, ddr.phandle, ddr.phandle],
+    })
+
+    assert xlnx_order_attach_carveout(tree, domain, core)
+    assert core.propval("memory-region") == [ddr.phandle, trace.phandle]
+    core["memory-region"].value = [trace.phandle]
+    assert not xlnx_order_attach_carveout(tree, domain, core)
+
+
+@pytest.mark.parametrize("capacity", [0x100, 0x20])
+def test_attach_metadata_links_with_live_table(tmp_path, capacity):
+    tools = [shutil.which(f"arm-none-eabi-{name}")
+             for name in ("as", "ld", "objcopy", "readelf")]
+    if not all(tools):
+        pytest.skip("ARM GNU binutils are required")
+    assembler, linker, objcopy, readelf = tools
+    source = tmp_path / "table.s"
+    source.write_text('.section .resource_table,"aw",%progbits\n.space 16\n')
+    script = tmp_path / "table.ld"
+    sections = "\n".join(render_resource_table(
+        Section("resource_table", "RSCTBL", 0x18)))
+    script.write_text(
+        f"MEMORY {{ RSCTBL (rw) : ORIGIN = 0x09800000, LENGTH = {capacity} }}\n"
+        f"SECTIONS {{\n{sections}\n}}\n")
+    subprocess.run([assembler, "-o", "table.o", source], cwd=tmp_path, check=True)
+    result = subprocess.run(
+        [linker, "-T", script, "-o", "table.elf", "table.o"],
+        cwd=tmp_path, capture_output=True, text=True)
+    if capacity == 0x20:
+        assert result.returncode != 0
+        assert "OpenAMP resource table exceeds its memory region" in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    segments = subprocess.check_output([readelf, "-Wl", "table.elf"],
+                                       cwd=tmp_path, text=True)
+    assert ".resource_table_metadata .resource_table" in segments
+    subprocess.run([objcopy, "--dump-section",
+                    ".resource_table_metadata=metadata.bin", "table.elf"],
+                   cwd=tmp_path, check=True)
+    assert (tmp_path / "metadata.bin").read_bytes() == bytes.fromhex(
+        "01 00 00 00 70 6d 61 78 8f 92 9e 87 10 00 00 00 18 00 80 09 00 00 00 00")

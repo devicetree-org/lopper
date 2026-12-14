@@ -55,6 +55,7 @@ from xlnx_rpu_tcm import (
     tcm_bank_type,
 )
 import openamp_xlnx_timers
+from zephyr_memory import LayoutError, linker_section_property, resolve_memory_node
 from string import ascii_lowercase as alc
 
 _init(__name__)
@@ -361,6 +362,14 @@ def xlnx_handle_relations(sdt, machine, find_only = True, os = None):
         if not xlnx_rpmsg_parse(tree, rel, machine, carveout_validation_arr, remoteproc_core_mapping_to_rpmsg_relation, os, 1):
             return False
 
+    if os == "linux_dt":
+        for rel in remoteproc_relations:
+            for relation in rel.subnodes(children_only=True):
+                remote = tree.pnode(relation.propval("remote")[0])
+                core = remoteproc_core_mapping_to_rpmsg_relation[remote.name]
+                if not xlnx_order_attach_carveout(tree, remote, core):
+                    return False
+
     for rel in libmetal_relations:
         if not xlnx_libmetal_linux_setup_ipi(tree, rel, machine, 1):
             return False
@@ -377,6 +386,47 @@ def xlnx_handle_relations(sdt, machine, find_only = True, os = None):
     # if processing too and we are here, then this did not encounter error. So return True.
     # note that if the tree does not have openamp nodes True is also returned.
     return None if find_only else True
+
+def xlnx_order_attach_carveout(tree, remote, core):
+    """Put the Zephyr resource-table reservation first for Linux attach."""
+    property_name = linker_section_property("resource_table")
+    references = remote.propval(property_name)
+    if references == ['']:
+        return True
+    try:
+        if len(references) != 1:
+            raise LayoutError(f"expected one region in {property_name}, got {references!r}")
+        carveout = resolve_memory_node(tree, references[0])
+        regions = core.propval("memory-region")
+        if carveout.parent is None or carveout.parent.abs_path != "/reserved-memory":
+            raise LayoutError(
+                f"resource table region {carveout.abs_path} must be a child "
+                "of /reserved-memory")
+        if carveout.phandle not in regions:
+            raise LayoutError(
+                f"resource table carveout {carveout.abs_path} is missing from "
+                f"{core.abs_path} memory-region; assign it in the remoteproc elfload list")
+        names = core.propval("memory-region-names")
+        if names != ['']:
+            if len(names) != len(regions):
+                raise LayoutError(
+                    f"{core.abs_path}: found {len(names)} memory-region-names "
+                    f"for {len(regions)} memory-region entries")
+            if regions.count(carveout.phandle) != 1:
+                raise LayoutError(
+                    f"{core.abs_path}: attach carveout {carveout.abs_path} "
+                    "appears more than once in named memory-region")
+            if regions[0] != carveout.phandle:
+                raise LayoutError(
+                    f"{core.abs_path}: attach requires {carveout.abs_path} first "
+                    f"in memory-region; its named ordering starts with {names[0]!r}")
+        core["memory-region"].value = [carveout.phandle] + [
+            phandle for phandle in regions if phandle != carveout.phandle]
+    except LayoutError as exc:
+        _error(f"openamp_xlnx: {remote.abs_path}: cannot configure RPMsg attach: {exc}")
+        return False
+    return True
+
 
 def xlnx_rpmsg_update_tree_linux(tree, node, ipi_node, core_node, rpmsg_carveouts, verbose = 0 ):
     """Inject Linux-specific RPMsg properties into the device tree.
