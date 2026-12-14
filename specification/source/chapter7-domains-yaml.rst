@@ -682,6 +682,15 @@ OpenAMP firmware may add a ``resource_table`` entry to ``sections``.  It has a
 ``region`` and optional ``offset`` and causes the linker generator to emit an
 explicit ``.resource_table`` output section with
 ``__resource_table_start`` and ``__resource_table_end`` symbols.
+The linker also emits a 24-byte Xilinx remoteproc attach record at the
+region origin. An omitted or zero offset places the table immediately
+after the record. An explicit nonzero offset must be four-byte aligned
+and leave room for the record. The record and live table must fit in the
+same region.
+
+When generating Linux remoteproc output for this domain, Lopper requires
+the region to be a reserved-memory carveout assigned to the remote core
+and places it first in the core's ``memory-region`` property.
 
 .. code-block:: YAML
 
