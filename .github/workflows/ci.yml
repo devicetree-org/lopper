@@ -26,8 +26,20 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y device-tree-compiler
+          # Retry: hosted runners hit transient apt-mirror errors (stale index,
+          # hash mismatch, 503) that fail a single attempt. Retry a few times,
+          # but still fail the step if apt is genuinely broken.
+          ok=0
+          for i in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y device-tree-compiler; then
+              ok=1; break
+            fi
+            echo "apt attempt $i failed; retrying in 15s..."
+            sleep 15
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "apt failed after 3 attempts"; exit 1
+          fi
 
       - name: Install Python dependencies
         run: |
