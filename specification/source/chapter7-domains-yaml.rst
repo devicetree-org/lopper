@@ -682,6 +682,31 @@ OpenAMP firmware may add a ``resource_table`` entry to ``sections``.  It has a
 ``region`` and optional ``offset`` and causes the linker generator to emit an
 explicit ``.resource_table`` output section with
 ``__resource_table_start`` and ``__resource_table_end`` symbols.
+The linker also emits a 24-byte Xilinx remoteproc attach record at the
+region origin. An omitted or zero offset places the table immediately
+after the record. An explicit nonzero offset must be four-byte aligned
+and leave room for the record. The record and live table must fit in the
+same region. Sections placed implicitly in the same region start after
+the record, or after the table when it immediately follows the record.
+A fixed section offset into the record is a layout error.
+
+The record contains a 32-bit version (1), a 32-bit Xilinx magic formed by
+packing ASCII ``xamp`` most significant byte first (``0x78616d70``), its
+32-bit bitwise complement (``0x879e928f``), the 32-bit resource table size
+in bytes, and the 64-bit address of the live resource table.
+
+The generated layout supports both Linux-managed remoteproc start and stop
+and Linux attach and detach for Zephyr firmware started by an earlier boot
+stage. For Linux-managed boot, Linux locates the RPMsg resource table by the
+ELF section name ``.resource_table``. For attach, Linux uses the record to
+locate the same live table. RPMsg requires a valid table describing the
+VirtIO device and vrings in either workflow. Reattaching after detach also
+requires the running firmware to handle reinitialization of the RPMsg
+transport.
+
+When generating Linux remoteproc output for a Zephyr remote, Lopper requires
+the region to be a reserved-memory carveout assigned to the remote core
+and places it first in the core's ``memory-region`` property.
 
 .. code-block:: YAML
 

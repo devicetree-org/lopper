@@ -10,7 +10,9 @@ import os
 import re
 
 from lopper.log import _error, _info
-from openamp_zephyr_resource import render_resource_table
+from openamp_zephyr_resource import (
+    RESOURCE_METADATA_SIZE, render_resource_metadata, render_resource_table,
+)
 from zephyr_memory import (
     LayoutError, parse_layout, zephyr_argument_parser,
 )
@@ -105,6 +107,16 @@ def _render_linker(layout, user_contents=None):
             f"{exc}") from exc
     template = template.replace(
         "#include <zephyr/linker/common-ram.ld>", common_ram)
+    resource = sections.get("resource_table")
+    initial_sections = render_resource_metadata(resource) if resource else ()
+    resource_table = render_resource_table(resource) if resource else ()
+    if resource and resource.offset == RESOURCE_METADATA_SIZE:
+        initial_sections += resource_table
+        resource_table = ()
+    template = template.replace(
+        "    /* OpenAMP attach metadata */\n",
+        "".join(line + "\n" for line in initial_sections),
+    )
     custom_lines = []
     if layout.profile == "r52-tcm":
         memories_by_kind = {memory.kind: memory for memory in layout.memories}
@@ -179,11 +191,10 @@ def _render_linker(layout, user_contents=None):
         "SECTIONS",
         "{",
         *custom_lines,
+        *resource_table,
+        "}",
+        "",
     ]
-    resource = sections.get("resource_table")
-    if resource:
-        lines.extend(render_resource_table(resource))
-    lines.extend(("}", ""))
     if user_contents is not None:
         lines.extend((
             "/* User linker content follows; generated checks no longer apply. */",

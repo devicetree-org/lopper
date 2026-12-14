@@ -2,6 +2,7 @@
 Pytest configuration and shared fixtures for Lopper tests.
 """
 
+import os
 import sys
 import pytest
 import tempfile
@@ -329,3 +330,15 @@ def lops_code_output(test_outdir):
 
     # Return the captured output as a string
     return output._stringio.getvalue()
+
+
+@pytest.fixture
+def arm_binutils():
+    for prefix in ("armr5-none-eabi", "arm-none-eabi"):
+        tools = [shutil.which(f"{prefix}-{name}")
+                 for name in ("as", "ld", "objcopy", "readelf")]
+        if all(tools):
+            return tools
+    if os.environ.get("CI") == "true":
+        pytest.fail("ARM GNU binutils are required in CI")
+    pytest.skip("ARM GNU binutils are required")
