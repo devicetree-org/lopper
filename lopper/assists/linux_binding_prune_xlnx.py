@@ -301,14 +301,17 @@ class BindingIndex:
         A directory that does not exist contributes nothing. A compatible
         or ``$id`` declared by a later file replaces the schema stored for
         it, and directories are loaded lowest priority first, so the
-        highest-priority directory wins. A schema in a reference directory
-        is indexed by path and ``$id`` only.
+        highest-priority directory wins. Files inside one directory are
+        read in sorted order, so that winner does not depend on the file
+        system. A schema in a reference directory is indexed by path and
+        ``$id`` only.
         """
         for rank, binding_dir in enumerate(self.binding_dirs):
             if not os.path.isdir(binding_dir):
                 continue
-            for root, _dirs, files in os.walk(binding_dir):
-                for filename in files:
+            for root, dirs, files in os.walk(binding_dir):
+                dirs.sort()
+                for filename in sorted(files):
                     if not filename.endswith((".yaml", ".yml")):
                         continue
                     path = os.path.realpath(os.path.join(root, filename))
