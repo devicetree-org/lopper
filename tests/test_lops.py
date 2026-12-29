@@ -760,3 +760,62 @@ class TestLopsNestedRename:
         assert "incoming" not in content
         assert "test,new" in content, "the surviving node should be the renamed one"
         assert "test,old" not in content, "the displaced node should be gone"
+
+    def _run_with_windows_paths(self, tmp_path, operand):
+        """Run the lop with lopper's Path being the Windows flavour.
+
+        That is what "from pathlib import Path" gives on a Windows host, and
+        str() of it is '\\' separated. A node path is a device tree path and
+        must come out '/' separated on every host, so this run has to give the
+        same tree as any other.
+        """
+        from pathlib import PureWindowsPath
+        import lopper
+        from lopper import LopperSDT
+
+        base = tmp_path / "base.dts"
+        base.write_text(self.BASE)
+        lop = tmp_path / "lop.dts"
+        lop.write_text(self.LOP % operand)
+        out = tmp_path / "out.dts"
+
+        sdt = LopperSDT(str(base))
+        sdt.outdir = str(tmp_path)
+        sdt.output_file = str(out)
+        sdt.cleanup_flag = True
+        sdt.dryrun = False
+        sdt.setup(str(base), [str(lop)], "", force=True)
+
+        real_path = lopper.Path
+        lopper.Path = PureWindowsPath
+        try:
+            sdt.perform_lops()
+        finally:
+            lopper.Path = real_path
+
+        sdt.write()
+        return out.read_text()
+
+    def test_a_move_does_not_depend_on_the_host_path_separator(self, tmp_path):
+        """On Windows the destination became '\\bus\\incoming', which tree.add()
+        cannot walk up from: it recursed until the interpreter gave up.
+        """
+        content = self._run_with_windows_paths(
+            tmp_path, "/bus/holder/incoming::/bus/incoming")
+
+        assert "incoming" in content
+        holder = content.split("holder")[1]
+        assert "incoming" not in holder.split("};")[0], \
+            "node should have left the holder"
+
+    def test_a_displacing_rename_does_not_depend_on_the_host_path_separator(self, tmp_path):
+        """On Windows the lookup of the node already at the destination used a
+        '\\' separated path, found nothing, and said nothing. The node that
+        should have been displaced was left in the tree.
+        """
+        content = self._run_with_windows_paths(
+            tmp_path, "/bus/holder/incoming::/bus/holder/outgoing")
+
+        assert re.search(r"^\s+outgoing \{", content, re.M), "no node named exactly 'outgoing'"
+        assert "test,new" in content, "the surviving node should be the renamed one"
+        assert "test,old" not in content, "the displaced node should be gone"
