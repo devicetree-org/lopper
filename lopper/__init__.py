@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import traceback
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from io import StringIO
 import contextlib
 from importlib.machinery import SourceFileLoader
@@ -3466,7 +3466,12 @@ class LopperSDT:
                         if not node:
                             lopper.log._error( f"no nodes found for {modify_path}", True )
 
-                        modify_source_path = Path(node.abs_path)
+                        # node paths are device tree paths, not file system
+                        # paths: always '/' separated, whatever the host. Path
+                        # is WindowsPath on Windows, and str() of that comes
+                        # back with '\' separators, which no tree lookup
+                        # matches and which tree.add() cannot walk up from.
+                        modify_source_path = PurePosixPath(node.abs_path)
 
                         # A destination carrying a '/' is a path and says where the
                         # node ends up. A bare name is a rename in place, so it keeps
@@ -3474,9 +3479,9 @@ class LopperSDT:
                         # silently move a nested node to the root.
                         if "/" in modify_val:
                             if modify_val.startswith( "/" ):
-                                modify_dest_path = Path( modify_val )
+                                modify_dest_path = PurePosixPath( modify_val )
                             else:
-                                modify_dest_path = Path( "/" + modify_val )
+                                modify_dest_path = PurePosixPath( "/" + modify_val )
                         else:
                             modify_dest_path = modify_source_path.parent / modify_val
 
