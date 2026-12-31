@@ -679,14 +679,14 @@ def main():
             cProfile.runctx( 'device_tree.perform_lops()', globals(), locals() )
 
         elif re.search( r'\.py$', debug ):
-            from importlib.machinery import SourceFileLoader
+            from lopper import load_source
 
             for p in load_paths:
                 if p not in sys.path:
                     sys.path.append( p )
 
             try:
-                imported_test = SourceFileLoader( "debug", debug ).load_module()
+                imported_test = load_source( "debug", debug )
                 func_name_to_call = Path( debug ).stem
                 func_to_call = getattr( imported_test, func_name_to_call )
                 func_to_call( device_tree )

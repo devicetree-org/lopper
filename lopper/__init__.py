@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from io import StringIO
 import contextlib
 from importlib.machinery import SourceFileLoader
+import importlib.util
 import tempfile
 from collections import OrderedDict
 import json
@@ -29,6 +30,31 @@ import lopper.tree
 import lopper.log
 
 lopper_directory = os.path.dirname(os.path.realpath(__file__))
+
+def load_source( name, path ):
+    """Load a python source file as a module
+
+    SourceFileLoader.load_module() was removed in Python 3.15. Do what it
+    did, including the registration in sys.modules, with exec_module().
+
+    Args:
+       name (string): name of the module
+       path (string): path to the python source file
+
+    Returns:
+       module: the loaded module
+    """
+    loader = SourceFileLoader( name, path )
+    spec = importlib.util.spec_from_loader( name, loader )
+    module = importlib.util.module_from_spec( spec )
+    sys.modules[name] = module
+    try:
+        loader.exec_module( module )
+    except BaseException:
+        del sys.modules[name]
+        raise
+
+    return module
 
 try:
     from lopper.yaml import *
@@ -2989,7 +3015,7 @@ class LopperSDT:
                 sys.path.append( lopper_directory + "/assists" )
                 sys.path.append( str(mod_file_abs.parent) )
                 try:
-                    imported_module = SourceFileLoader( mod_file.name, str(mod_file_abs) ).load_module()
+                    imported_module = load_source( mod_file.name, str(mod_file_abs) )
                 except Exception as e:
                     lopper.log._error( f"could not load assist: {mod_file_abs}: {e}" )
                     sys.exit(1)
