@@ -16,16 +16,15 @@ Author:
 
 import os
 import pytest
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
-from lopper import LopperSDT
+from lopper import LopperSDT, load_source
 
 
 # image-builder.py uses a hyphen so it can't be imported via
 # ``from lopper.assists import image_builder``. Load by path.
 _ASSIST_PATH = Path(__file__).resolve().parents[1] / "lopper" / "assists" / "image-builder.py"
-image_builder = SourceFileLoader("image_builder_assist", str(_ASSIST_PATH)).load_module()
+image_builder = load_source("image_builder_assist", str(_ASSIST_PATH))
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
