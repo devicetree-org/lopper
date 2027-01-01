@@ -1564,7 +1564,7 @@ class LopperProp():
             if do_indent:
                 dstring = ""
                 dstring = dstring.rjust(len(dstring) + indent + 1, self.node.indent_char)
-                outstring = re.sub( r'\n\s*', '\n' + dstring, outstring, 0, re.MULTILINE | re.DOTALL)
+                outstring = re.sub( r'\n\s*', '\n' + dstring, outstring, count=0, flags=re.MULTILINE | re.DOTALL)
 
         if outstring:
             print(outstring.rjust(len(outstring)+indent, self.node.indent_char), file=output, flush=True)
