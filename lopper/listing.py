@@ -107,8 +107,25 @@ def _declared_ids( function ):
 # given: set the search path up the way lopper does before it runs one, load
 # it the way lopper does, call usage() and keep what it printed.
 _USAGE_LOADER = r"""
-import contextlib, io, json, os, sys
+import contextlib, importlib.util, io, json, os, sys
 from importlib.machinery import SourceFileLoader
+
+# mirrors lopper.load_source(); kept here because this usage probe runs in a
+# separate interpreter that must not import lopper before the assists do.
+# Keep in sync with lopper/__init__.py.
+def load_source( name, path ):
+    loader = SourceFileLoader( name, path )
+    if sys.version_info < ( 3, 15 ):
+        return loader.load_module()
+    spec = importlib.util.spec_from_loader( name, loader )
+    module = importlib.util.module_from_spec( spec )
+    sys.modules[name] = module
+    try:
+        loader.exec_module( module )
+    except BaseException:
+        del sys.modules[name]
+        raise
+    return module
 
 lopper_directory = sys.argv[1]
 paths = json.loads( sys.argv[2] )
@@ -125,7 +142,7 @@ for path in paths:
     error = None
     try:
         with contextlib.redirect_stdout( captured ), contextlib.redirect_stderr( captured ):
-            module = SourceFileLoader( os.path.basename(path), path ).load_module()
+            module = load_source( os.path.basename(path), path )
             module.usage()
     except KeyboardInterrupt:
         raise
