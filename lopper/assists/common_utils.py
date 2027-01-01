@@ -271,8 +271,8 @@ def run_exec(yaml_condition, proc_ip_name, family, variant=None, return_list="ex
         exec(yaml_condition, {"__builtins__": {}}, local_scope)
     except Exception as e:
         _warning(f"The condition in the {yaml_file} file has failed. -> {e}")
-    finally:
-        return local_scope[return_list]
+
+    return local_scope[return_list]
 
 def _misc_prop_var_name(prop_name):
     """Map a DT property name to a valid C/CMake identifier."""
