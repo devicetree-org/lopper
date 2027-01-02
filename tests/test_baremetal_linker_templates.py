@@ -160,3 +160,55 @@ def test_osr_legacy_template_follows_a_tcm_placement(
     assert ".text  : {" in script
     assert "+ 0x" not in script
     assert script.count("> DDR_0") == (1 if rsc_table else 0)
+
+
+@pytest.mark.parametrize("placement, table_address", [
+    ("tcm", 0x20000),
+    ("ddr", 0x9800100),
+])
+def test_osr_legacy_resource_table_links(tmp_path, arm_binutils, placement,
+                                         table_address):
+    """Check the legacy metadata and resource table in loadable ELF sections."""
+    assembler, linker, _, readelf = arm_binutils
+    path = f"{OSR_LEGACY}/lscript_r5.ld.in"
+    variables = dict(BASE_VARIABLES, MEMORY_SECTION="""MEMORY
+{
+    psu_r5_0_atcm_MEM_0 (rwx) : ORIGIN = 0x0, LENGTH = 64K
+    psu_r5_0_btcm_MEM_0 (rwx) : ORIGIN = 0x20000, LENGTH = 64K
+    DDR_0 (rwx) : ORIGIN = 0x9800000, LENGTH = 64K
+}
+""")
+    if placement == "tcm":
+        regions = default_section_regions(
+            "psu_cortexr5_0", "psu_r5_0_atcm_MEM_0", "psu_r5_0_btcm_MEM_0")
+        variables.update(section_cmake_variables(regions))
+        variables["RPU_SECTION_PLACEMENT"] = "ON"
+    else:
+        regions = default_section_regions("psu_cortexr5_0", "DDR_0", "DDR_0")
+        variables.update(section_cmake_variables(regions))
+    variables.update(osr_legacy_variables(path, variables))
+    (tmp_path / "firmware.ld").write_text(
+        configure_file(_template("OSR", path, False), variables))
+    (tmp_path / "firmware.s").write_text(
+        '.section .vectors,"ax",%progbits\n.global _vector_table\n'
+        '_vector_table: nop\n.text\nnop\n'
+        '.section .resource_table_metadata,"a",%progbits\n'
+        '.word 1, 0x78616d70, 0x879e928f, 16, resource_table, 0\n'
+        '.section .resource_table,"aw",%progbits\nresource_table: .space 16\n')
+    subprocess.run([assembler, "-o", "firmware.o", "firmware.s"],
+                   cwd=tmp_path, check=True)
+    result = subprocess.run(
+        [linker, "-T", "firmware.ld", "-o", "firmware.elf", "firmware.o"],
+        cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    headers = subprocess.check_output([readelf, "-WS", "firmware.elf"],
+                                      cwd=tmp_path, text=True)
+    programs = subprocess.check_output([readelf, "-Wl", "firmware.elf"],
+                                       cwd=tmp_path, text=True)
+    for name, address, size in ((".resource_table_metadata", 0x9800000, 24),
+                                (".resource_table", table_address, 16)):
+        section = re.escape(name)
+        assert re.search(
+            rf"\s{section}\s+PROGBITS\s+{address:08x}\s+\w+\s+{size:06x}\s",
+            headers)
+        assert re.search(rf"^\s+\d+\s+.*(?<!\S){section}(?:\s|$)", programs, re.M)

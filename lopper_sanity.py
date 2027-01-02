@@ -2352,7 +2352,10 @@ def zephyr_linker_generator_sanity_test():
         r52_result = subprocess.run(
             r52_command, env=environment, capture_output=True,
             text=True, check=False)
-        r52_passed = r52_result.returncode == 0 and os.path.isfile(output)
+        r52_log = r52_result.stdout + r52_result.stderr
+        r52_passed = (r52_result.returncode == 0
+                      and "the assist returned false" not in r52_log
+                      and os.path.isfile(output))
         if r52_passed:
             contents = Path(output).read_text(encoding="utf-8")
             report = Path(output + ".layout.txt").read_text(encoding="utf-8")
@@ -2374,6 +2377,12 @@ def zephyr_linker_generator_sanity_test():
                     "LONG(0x00018001)" in contents and \
                     "SECTION_PROLOGUE(_TEXT_SECTION_NAME " \
                     "TEXT_ADDRESS,,)" in contents
+            if profile == "r52-ddr":
+                r52_passed = r52_passed and all(pattern in contents for pattern in (
+                    "VECTOR_ADDRESS ORIGIN(DDR) + 0x0",
+                    ".resource_table_metadata ORIGIN(RSCTBL)",
+                    ".resource_table ORIGIN(RSCTBL) + 0x18",
+                ))
         if r52_passed:
             test_passed(f"OpenAMP Zephyr {profile} linker generator")
         else:
@@ -2524,6 +2533,7 @@ def zephyr_linker_generator_sanity_test():
     Path(no_resource_fixture).write_text(
         r52_fixture.replace(
             'linker-section-resource-table = <&ddr>;', "")
+        .replace('linker-section-resource-table = <&rsctbl>;', "")
         .replace('linker-section-resource-table-offset = <0x20000>;', "")
         .replace('/tmp/openamp-zephyr-r52-ddr.ld', no_resource_output),
         encoding="utf-8")

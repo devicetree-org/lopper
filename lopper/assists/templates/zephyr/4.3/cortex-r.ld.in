@@ -104,6 +104,7 @@ ENTRY(CONFIG_KERNEL_ENTRY)
 
 SECTIONS
 {
+    /* OpenAMP attach metadata */
 #include <zephyr/linker/rel-sections.ld>
 
 #ifdef CONFIG_LLEXT

@@ -20,11 +20,13 @@ sys.path.append(os.path.dirname(__file__))
 try:
     from .openamp_zephyr_resource import (
         FIXED_OFFSET_SECTIONS as OPENAMP_FIXED_OFFSET_SECTIONS,
+        RESOURCE_METADATA_SIZE,
         SECTION_NAMES as OPENAMP_EXTENSION_SECTIONS,
     )
 except ImportError:
     from openamp_zephyr_resource import (
         FIXED_OFFSET_SECTIONS as OPENAMP_FIXED_OFFSET_SECTIONS,
+        RESOURCE_METADATA_SIZE,
         SECTION_NAMES as OPENAMP_EXTENSION_SECTIONS,
     )
 
@@ -989,12 +991,28 @@ def parse_layout(tree, domain_path, zephyr_version):
         memory = memory_by_reference(reference).name
         offset = _property_value(
             domain, f"{region_property}-offset", required=False)
-        sections.append(Section(name, memory,
-                                int(offset) if offset is not None else None))
+        offset = int(offset) if offset is not None else None
+        if name == "resource_table":
+            offset = offset or RESOURCE_METADATA_SIZE
+            if offset < RESOURCE_METADATA_SIZE or offset % 4:
+                raise LayoutError(
+                    "resource_table offset must be four-byte aligned and "
+                    "leave 24 bytes for attach metadata")
+        sections.append(Section(name, memory, offset))
     sections.extend(_parse_custom_sections(domain, memory_by_reference))
     if len({section.name for section in sections}) != len(sections):
         raise LayoutError("a logical section was assigned more than once")
     _validate_section_policy(tuple(memories), tuple(sections))
+    resource = next((section for section in sections
+                     if section.name == "resource_table"), None)
+    if resource:
+        for section in sections:
+            if (section.memory == resource.memory and section.offset is not None
+                    and section.offset < RESOURCE_METADATA_SIZE):
+                raise LayoutError(
+                    f"section '{section.name}' offset 0x{section.offset:x} in "
+                    f"memory '{section.memory}' overlaps OpenAMP attach metadata "
+                    f"(offsets 0x0 through 0x{RESOURCE_METADATA_SIZE - 1:x})")
     profile = _infer_profile(processor, tuple(memories), tuple(sections), entry)
     output_name = _property_value(
         domain, "linker_file_output_name", required=True)

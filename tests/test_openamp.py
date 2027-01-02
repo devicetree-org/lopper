@@ -16,6 +16,7 @@ Author:
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -1814,3 +1815,59 @@ def test_zephyr_ipc_carveouts_that_are_not_contiguous_fail(caplog):
             "/reserved-memory/vring1@3ed44000 ends at 0x3ed48000, "
             "/reserved-memory/buffer@3ed50000 starts at 0x3ed50000"
             ) in caplog.text
+
+
+@pytest.mark.parametrize("placement", ["tcm", "ddr"])
+def test_linux_attach_order_only_applies_to_zephyr(monkeypatch, placement):
+    tree, relation, tcm = _remoteproc_relation_tree()
+    tree["/"]["compatible"] = ["xlnx,zynqmp"]
+    tree["/domains/APU_Linux"]["cpus"] = [1, 1, 0]
+    relation["compatible"] = [openamp_xlnx.REMOTEPROC_D_TO_D_v2]
+    tree + LopperNode(-1, "/reserved-memory")
+    tree["/reserved-memory"]["#address-cells"] = [2]
+    tree["/reserved-memory"]["#size-cells"] = [2]
+    carveouts = []
+    for name, address in (("trace", 0x9800000), ("boot", 0x9810000),
+                          ("baremetal", 0x9820000)):
+        node = LopperNode(-1, f"/reserved-memory/{name}@{address:x}")
+        node["reg"] = [0, address, 0, 0x10000]
+        tree + node
+        node.phandle_or_create()
+        carveouts.append(node)
+    trace, boot, baremetal = carveouts
+    zephyr = tree["/domains/RPU0"]
+    zephyr["os,type"] = ["zephyr"]
+    zephyr["linker-section-resource-table"] = [boot.phandle]
+    standalone = LopperNode(-1, "/domains/RPU1")
+    tree + standalone
+    standalone["os,type"] = ["baremetal"]
+    standalone["linker-section-resource-table"] = [
+        tcm.phandle if placement == "tcm" else "ddr"]
+    standalone.phandle_or_create()
+    for index, (remote, elfload) in enumerate(
+            ((zephyr, [trace, boot]), (standalone, [baremetal]))):
+        child = LopperNode(-1, f"{relation.abs_path}/relation{index}")
+        tree + child
+        child["remote"] = [remote.phandle]
+        child["elfload"] = [node.phandle for node in elfload]
+    tree.sync()
+
+    monkeypatch.setattr(openamp_xlnx, "get_cpu_node", lambda *_: object())
+    monkeypatch.setattr(openamp_xlnx, "_openamp_domain_selects_cpu", lambda *_: True)
+    monkeypatch.setattr(openamp_xlnx, "xlnx_remoteproc_rpu_parse", lambda *_: True)
+    cores = {}
+
+    def construct_core(tree, channel, elfload, verbose):
+        remote = channel["remote_node"].name
+        core = LopperNode(-1, f"/{remote}-remoteproc")
+        tree + core
+        core["memory-region"] = [node.phandle for node in elfload]
+        cores[remote] = core
+        return core
+
+    monkeypatch.setattr(openamp_xlnx, "xlnx_remoteproc_v2_construct_cluster",
+                        construct_core)
+    assert openamp_xlnx.xlnx_handle_relations(
+        SimpleNamespace(tree=tree), "host", find_only=False, os="linux_dt")
+    assert cores[zephyr.name].propval("memory-region") == [boot.phandle, trace.phandle]
+    assert cores[standalone.name].propval("memory-region") == [baremetal.phandle]

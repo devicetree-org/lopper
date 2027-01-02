@@ -37,6 +37,18 @@
 		mpu-policy = "readable", "writable", "executable", "cacheable", "static";
 	};
 
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		rsctbl: rsctbl@180000 {
+			reg = <0x180000 0x100>;
+			label = "RSCTBL";
+			mpu-policy = "readable", "writable";
+		};
+	};
+
 	domains {
 		R52_0_ZEPHYR_TCM {
 			compatible = "openamp,domain-v1";
@@ -64,9 +76,9 @@
 			compatible = "openamp,domain-v1";
 			os,type = "zephyr";
 			cpus = <&cortexr52_0 0 0>;
-			sram = <&ddr>;
+			sram = <&ddr &rsctbl>;
 			linker_file_output_name = "/tmp/openamp-zephyr-r52-ddr.ld";
-			linker_memories = <&ddr>;
+			linker_memories = <&ddr &rsctbl>;
 			linker-entry = "_vector_table";
 			linker-section-vector-table = <&ddr>;
 			linker-section-vector-table-offset = <0>;
@@ -77,8 +89,7 @@
 			linker-section-noinit = <&ddr>;
 			linker-section-heap = <&ddr>;
 			linker-section-stack = <&ddr>;
-			linker-section-resource-table = <&ddr>;
-			linker-section-resource-table-offset = <0x20000>;
+			linker-section-resource-table = <&rsctbl>;
 		};
 	};
 };
