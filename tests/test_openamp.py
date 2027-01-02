@@ -1839,17 +1839,17 @@ def test_linux_attach_order_only_applies_to_zephyr(monkeypatch, placement):
     zephyr["os,type"] = ["zephyr"]
     zephyr["linker-section-resource-table"] = [boot.phandle]
     standalone = LopperNode(-1, "/domains/RPU1")
+    tree + standalone
     standalone["os,type"] = ["baremetal"]
     standalone["linker-section-resource-table"] = [
         tcm.phandle if placement == "tcm" else "ddr"]
-    tree + standalone
     standalone.phandle_or_create()
     for index, (remote, elfload) in enumerate(
             ((zephyr, [trace, boot]), (standalone, [baremetal]))):
         child = LopperNode(-1, f"{relation.abs_path}/relation{index}")
+        tree + child
         child["remote"] = [remote.phandle]
         child["elfload"] = [node.phandle for node in elfload]
-        tree + child
     tree.sync()
 
     monkeypatch.setattr(openamp_xlnx, "get_cpu_node", lambda *_: object())
